@@ -6,6 +6,7 @@ import LimonLoader from "./LimonLoader.jsx";
 import { btnSecundario, btnPrimario, btnTablaEditar, btnTablaEliminar } from "./buttonStyles.js";
 import { useRecepciones, prefijoLoteHoy } from "../hooks/useRecepciones.js";
 import { useVerificacionesEstibas } from "../hooks/useVerificacionesEstibas.js";
+import ControlCanastillasTab from "./ControlCanastillasTab.jsx";
 import { usePackingList } from "../hooks/usePackingList.js";
 import { useContenedores } from "../hooks/useContenedores.js";
 import { registrarActividad } from "../hooks/useActividad.js";
@@ -785,7 +786,7 @@ export default function RecepcionesTab({ mob }) {
   const [subiendoFotoComparacion, setSubiendoFotoComparacion] = useState(false); // foto(s) del cuaderno del proveedor
   const [tipoTab,    setTipoTab]     = useState("entrada"); // pestaña del historial: entradas o salidas por separado
   const [seccion,     setSeccion]     = useState("form"); // "stats" muestra las tarjetas KPI, ocultas por defecto; formulario e historial siempre visibles
-  const [tabRec,      setTabRec]      = useState(0); // 0 = Recepciones, 1 = Verificación de Estibas
+  const [tabRec,      setTabRec]      = useState(0); // 0 = Recepciones, 1 = Asociar Contenedor, 2 = Verificación de Estibas, 3 = Control de Canastillas
 
   // ── Estilos ───────────────────────────────────────────────────
   const inp = {
@@ -1735,7 +1736,7 @@ export default function RecepcionesTab({ mob }) {
 
       {/* ── Tab strip ── */}
       <div style={{ display:"flex", gap:4, overflowX:"auto", paddingBottom:2 }}>
-        {["📋 Recepciones", "📦 Asociar Contenedor", "🔎 Verificación de Estibas"].map((t, i) => (
+        {["📋 Recepciones", "📦 Asociar Contenedor", "🔎 Verificación de Estibas", "🧺 Control de Canastillas"].map((t, i) => (
           <button key={i} onClick={() => { setTabRec(i); if (i !== 2) detenerCamaraEstiba(); }} style={{
             background: tabRec === i ? "rgba(132,94,247,0.15)" : "rgba(255,255,255,0.04)",
             border: `1px solid ${tabRec === i ? "#845EF790" : "rgba(255,255,255,0.07)"}`,
@@ -2903,6 +2904,8 @@ export default function RecepcionesTab({ mob }) {
           </div>
         </div>
       )}
+
+      {tabRec === 3 && <ControlCanastillasTab m={m} inp={inp} lbl={lbl} />}
 
       {/* ── Modal vista previa del informe ── */}
       {preview && (
