@@ -1,4 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import CajaMenorAnalisis from "./CajaMenorAnalisis.jsx";
+import CajaMenorReembolso from "./CajaMenorReembolso.jsx";
+import { CATEGORIAS_CM, categoriaPorId, sugerirCategoria } from "../utils/categoriasCajaMenor.js";
 import LimonLoader from "./LimonLoader.jsx";
 import CustomSelect from "./CustomSelect.jsx";
 import { btnSecundario, btnPrimario, btnTablaEditar, btnTablaEliminar } from "./buttonStyles.js";
@@ -69,7 +72,7 @@ function ComboTerceros({ value, onChangeText, onPick, opciones, placeholder, inp
 function facturaVacia() {
   return {
     fecha: fechaLocalISO(), nit: "", nombre: "", tipoDocumento: "Factura", numeroDocumento: "",
-    concepto: "", monto: "", fotos: [], obs: "", registradoPor: "",
+    concepto: "", categoria: "", monto: "", fotos: [], obs: "", registradoPor: "",
   };
 }
 
@@ -146,12 +149,12 @@ export default function CajaMenorTab({ mob }) {
   const [filtroHasta, setFiltroHasta] = useState("");
   const [limiteFacturas, setLimiteFacturas] = useState("15");
 
-  const { facturas, resumenFacturas, abonos, loading, refrescando, errorCarga, saldoConfiable, recargar, guardarFactura, cargarFotos, eliminarFactura, guardarAbono, eliminarAbono } =
+  const { facturas, resumenFacturas, abonos, loading, refrescando, errorCarga, saldoConfiable, recargar, guardarFactura, cargarFotos, eliminarFactura, guardarAbono, eliminarAbono, asignarCategorias, cargarFacturasRango } =
     useCajaMenor({ ultimas: Number(limiteFacturas), desde: filtroDesde, hasta: filtroHasta, busqueda });
   const { terceros, loading: loadingTerceros, guardarTercero, toggleActivo, eliminarTercero } = useTerceros();
 
   const [tabCM, setTabCM] = useState(0);
-  const TAB_CM = ["📋 Facturas", "💵 Abonos", "🏢 Terceros"];
+  const TAB_CM = ["📋 Facturas", "💵 Abonos", "🏢 Terceros", "📈 Análisis", "📑 Reembolso"];
 
   const inp = {
     background: "rgba(255,255,255,0.07)", border: "1px solid rgba(255,255,255,0.12)",
@@ -190,6 +193,10 @@ export default function CajaMenorTab({ mob }) {
   const fotosListas = Array.isArray(form.fotos);
 
   const setCampo = (campo, valor) => setForm(f => ({ ...f, [campo]: valor }));
+  // La categoría se sugiere sola según el concepto mientras el usuario no la
+  // haya elegido a mano (o la factura no tuviera una guardada).
+  const [categoriaManual, setCategoriaManual] = useState(false);
+  const onConceptoChange = (v) => setForm(f => ({ ...f, concepto: v, categoria: categoriaManual ? f.categoria : sugerirCategoria(v) }));
 
   // Proveedores ya usados en facturas anteriores — para autocompletar Nombre
   // y NIT (compras repetidas al mismo proveedor) sin tener que digitarlos de nuevo.
@@ -237,6 +244,7 @@ export default function CajaMenorTab({ mob }) {
   const [guardarComoTercero, setGuardarComoTercero] = useState(false);
 
   const nuevaFactura = () => {
+    setCategoriaManual(false);
     setForm(facturaVacia());
     setFacturaSel("new");
     setErrorGuardado("");
@@ -256,6 +264,7 @@ export default function CajaMenorTab({ mob }) {
   const abrirFactura = (f) => {
     // Sin fotos se sabe de entrada que el arreglo va vacío; con fotos se
     // dejan `undefined` (sin cargar) hasta que lleguen.
+    setCategoriaManual(!!f.categoria);
     setForm({ ...facturaVacia(), ...f, fotos: f.tieneFotos ? undefined : [] });
     setFacturaSel(f.id);
     setErrorGuardado("");
@@ -294,6 +303,7 @@ export default function CajaMenorTab({ mob }) {
       setGuardadoOk(true);
       setTimeout(() => setGuardadoOk(false), crearOtra ? 1200 : 2000);
       if (crearOtra) {
+        setCategoriaManual(false);
         setForm(facturaVacia());
         setFacturaSel("new");
         setGuardarComoTercero(false);
@@ -602,7 +612,7 @@ export default function CajaMenorTab({ mob }) {
                       <tr key={f.id} style={{ borderTop: "1px solid rgba(255,255,255,0.06)", cursor: "pointer" }} onClick={() => abrirFactura(f)}>
                         <td style={{ padding: "6px", whiteSpace: "nowrap" }}>{fmtFechaCorta(f.fecha)}</td>
                         <td style={{ padding: "6px", color: "white", fontWeight: 600 }}>{f.nombre || "—"}</td>
-                        <td style={{ padding: "6px" }}>{f.concepto || "—"}</td>
+                        <td style={{ padding: "6px" }}>{f.concepto || "—"}{f.categoria && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>{categoriaPorId(f.categoria).icon} {categoriaPorId(f.categoria).label}</div>}</td>
                         <td style={{ padding: "6px", textAlign: "center" }}>{f.tieneFotos ? "📷" : "—"}</td>
                         <td style={{ padding: "6px", fontWeight: 700, color: "#F9A826" }}>{fmtCOP(f.monto)}</td>
                         <td style={{ padding: "6px", whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
@@ -658,7 +668,13 @@ export default function CajaMenorTab({ mob }) {
                   inputStyle={inp}
                 />
               </div>
-              <div style={campoBox}><div style={lbl}>Concepto</div><input style={inp} value={form.concepto} onChange={e => setCampo("concepto", e.target.value)} placeholder="Ej: Almuerzo, repuestos..." /></div>
+              <div style={campoBox}><div style={lbl}>Concepto</div><input style={inp} value={form.concepto} onChange={e => onConceptoChange(e.target.value)} placeholder="Ej: Almuerzo, repuestos..." /></div>
+              <div style={campoBox}><div style={lbl}>Categoría{form.categoria && !categoriaManual ? " (sugerida)" : ""}</div>
+                <CustomSelect value={form.categoria} onChange={e => { setCategoriaManual(true); setCampo("categoria", e.target.value); }} style={inp}>
+                  <option value="">Sin categoría</option>
+                  {CATEGORIAS_CM.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
+                </CustomSelect>
+              </div>
               <div style={campoBox}><div style={lbl}>Valor total (COP)</div><input type="number" style={inp} value={form.monto} onChange={e => setCampo("monto", e.target.value)} placeholder="0" /></div>
             </div>
 
@@ -940,6 +956,16 @@ export default function CajaMenorTab({ mob }) {
             </div>
           </div>
         )
+      )}
+
+      {/* ═══ TAB 3 — ANÁLISIS ═══ */}
+      {tabCM === 3 && (
+        <CajaMenorAnalisis m={m} abonos={abonos} resumenFacturas={resumenFacturas} asignarCategorias={asignarCategorias} cardS={cardS} inp={inp} />
+      )}
+
+      {/* ═══ TAB 4 — REEMBOLSO ═══ */}
+      {tabCM === 4 && (
+        <CajaMenorReembolso m={m} abonos={abonos} resumenFacturas={resumenFacturas} cargarFacturasRango={cargarFacturasRango} cardS={cardS} inp={inp} lbl={lbl} />
       )}
 
       {/* ── Visor de imagen ampliada ── */}

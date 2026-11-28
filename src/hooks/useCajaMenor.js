@@ -24,7 +24,9 @@ const TAM_LOTE     = 1000; // límite de filas por respuesta de Supabase
 const limpiarBusqueda = (s) => String(s || "").replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
 const porFechaDesc = (a, b) => (b.fecha || "").localeCompare(a.fecha || "") || b.id - a.id;
 
-const COLS_LISTA = "id, fecha, nit, nombre, tipo_documento, numero_documento, concepto, monto, obs, registrado_por, created_at";
+const COLS_LISTA = "id, fecha, nit, nombre, tipo_documento, numero_documento, concepto, categoria, monto, obs, registrado_por, created_at";
+// Resumen liviano de TODAS las facturas (saldo, análisis, reembolso) — sin fotos ni obs.
+const COLS_RESUMEN = "id, fecha, nit, nombre, tipo_documento, numero_documento, concepto, categoria, monto, created_at";
 
 // `fotos` (columna actual, arreglo) o `foto` (columna vieja, una sola).
 const fotosDeFila = (r) => Array.isArray(r.fotos) && r.fotos.length ? r.fotos : (r.foto ? [r.foto] : []);
@@ -37,6 +39,7 @@ const rowToFactura = (r) => ({
   tipoDocumento:    r.tipo_documento    || "",
   numeroDocumento:  r.numero_documento  || "",
   concepto:         r.concepto          || "",
+  categoria:        r.categoria         || "",
   monto:            r.monto != null ? Number(r.monto) : 0,
   fotos:            undefined, // sin cargar — ver `cargarFotos`
   tieneFotos:       !!r.tiene_fotos,
@@ -46,11 +49,16 @@ const rowToFactura = (r) => ({
 });
 
 const rowToResumen = (r) => ({
-  id:     r.id,
-  fecha:  r.fecha  || "",
-  nit:    r.nit    || "",
-  nombre: r.nombre || "",
-  monto:  r.monto != null ? Number(r.monto) : 0,
+  id:              r.id,
+  fecha:           r.fecha            || "",
+  nit:             r.nit              || "",
+  nombre:          r.nombre           || "",
+  tipoDocumento:   r.tipo_documento   || "",
+  numeroDocumento: r.numero_documento || "",
+  concepto:        r.concepto         || "",
+  categoria:       r.categoria        || "",
+  monto:           r.monto != null ? Number(r.monto) : 0,
+  createdAt:       r.created_at       || "",
 });
 
 const rowToAbono = (r) => ({
@@ -188,7 +196,7 @@ export function useCajaMenor(opciones = {}) {
   useEffect(() => {
     let vigente = true;
     (async () => {
-      const { data, error } = await leerTodo("caja_menor_facturas", "id, fecha, nit, nombre, monto");
+      const { data, error } = await leerTodo("caja_menor_facturas", COLS_RESUMEN);
       if (!vigente) return;
       if (error) { console.error("[caja_menor_facturas resumen]", error.message); setErrResumen(error.message); }
       else { setResumenFacturas(data.map(rowToResumen)); setErrResumen(""); }
@@ -237,6 +245,7 @@ export function useCajaMenor(opciones = {}) {
       tipo_documento:   form.tipoDocumento    || null,
       numero_documento: form.numeroDocumento  || null,
       concepto:         form.concepto         || "",
+      categoria:        form.categoria        || null,
       monto:            form.monto !== "" && form.monto != null ? Number(form.monto) : 0,
       obs:              form.obs              || null,
       registrado_por:   form.registradoPor    || null,
@@ -250,7 +259,7 @@ export function useCajaMenor(opciones = {}) {
 
     if (id) {
       setFacturas(prev => prev.map(f => f.id === id ? rowToFactura({ ...row, id, tiene_fotos: tieneFotos }) : f));
-      setResumenFacturas(prev => prev.map(f => f.id === id ? rowToResumen({ ...row, id }) : f));
+      setResumenFacturas(prev => prev.map(f => f.id === id ? { ...rowToResumen({ ...row, id }), createdAt: f.createdAt } : f));
       const { error } = await supabase.from("caja_menor_facturas").update(row).eq("id", id);
       if (error) {
         setTickVentana(t => t + 1);
@@ -262,7 +271,7 @@ export function useCajaMenor(opciones = {}) {
       row.id = Date.now();
       if (!fotosCargadas) row.fotos = [];
       setFacturas(prev => [rowToFactura({ ...row, tiene_fotos: tieneFotos }), ...prev]);
-      setResumenFacturas(prev => [rowToResumen(row), ...prev]);
+      setResumenFacturas(prev => [rowToResumen({ ...row, created_at: new Date().toISOString() }), ...prev]);
       const { error } = await supabase.from("caja_menor_facturas").insert(row);
       if (error) {
         setFacturas(prev => prev.filter(f => f.id !== row.id));
@@ -282,6 +291,70 @@ export function useCajaMenor(opciones = {}) {
       return { ok: false, fotos: [] };
     }
     return { ok: true, fotos: fotosDeFila(data) };
+  }, []);
+
+  // Clasifica varias facturas de una vez: [{ id, categoria }]. Una consulta
+  // por categoría (no por factura).
+  const asignarCategorias = useCallback(async (lista) => {
+    const porCat = new Map();
+    lista.forEach(({ id, categoria }) => {
+      if (!porCat.has(categoria)) porCat.set(categoria, []);
+      porCat.get(categoria).push(id);
+    });
+    const cambios = new Map(lista.map(x => [x.id, x.categoria]));
+    const aplicar = (f) => cambios.has(f.id) ? { ...f, categoria: cambios.get(f.id) } : f;
+    setResumenFacturas(prev => prev.map(aplicar));
+    setFacturas(prev => prev.map(aplicar));
+    for (const [categoria, ids] of porCat) {
+      const { error } = await supabase.from("caja_menor_facturas")
+        .update({ categoria: categoria || null, updated_at: new Date().toISOString() }).in("id", ids);
+      if (error) {
+        console.error("[caja_menor_facturas categoria]", error.message);
+        setTickResumen(t => t + 1);
+        setTickVentana(t => t + 1);
+        return { ok: false, error: error.message };
+      }
+    }
+    return { ok: true };
+  }, []);
+
+  // Facturas completas de un rango (para el informe de reembolso). Con
+  // `conFotos` también trae las fotos — puede pesar varios MB.
+  const cargarFacturasRango = useCallback(async (desde, hasta, conFotos = false) => {
+    const filas = [];
+    for (let i = 0; ; i += TAM_LOTE) {
+      const consulta = () => {
+        let q = supabase.from("caja_menor_facturas").select(conFotos ? `${COLS_LISTA}, fotos, foto` : COLS_LISTA)
+          .order("fecha", { ascending: true }).order("id", { ascending: true }).range(i, i + TAM_LOTE - 1);
+        if (desde) q = q.gte("fecha", desde);
+        if (hasta) q = q.lte("fecha", hasta);
+        return q;
+      };
+      const { data, error } = await conReintentos(consulta);
+      if (error) return { ok: false, error: error.message, facturas: [] };
+      filas.push(...(data || []));
+      if ((data || []).length < TAM_LOTE) break;
+    }
+    let lista = filas;
+    if (!conFotos) {
+      // Solo saber cuáles tienen soporte fotográfico, sin traer las fotos.
+      const ids = new Set();
+      for (let i = 0; i < filas.length; i += 200) {
+        const { data, error } = await conReintentos(() => supabase.from("caja_menor_facturas").select("id")
+          .in("id", filas.slice(i, i + 200).map(f => f.id)).or("fotos->0.not.is.null,foto.not.is.null"));
+        if (error) return { ok: false, error: error.message, facturas: [] };
+        (data || []).forEach(f => ids.add(f.id));
+      }
+      lista = filas.map(f => ({ ...f, tiene_fotos: ids.has(f.id) }));
+    }
+    return {
+      ok: true,
+      facturas: lista.map(r => {
+        const f = rowToFactura(r);
+        if (conFotos) { f.fotos = fotosDeFila(r); f.tieneFotos = f.fotos.length > 0; }
+        return f;
+      }),
+    };
   }, []);
 
   const eliminarFactura = useCallback(async (id) => {
@@ -335,5 +408,6 @@ export function useCajaMenor(opciones = {}) {
     saldoConfiable: !errResumen && !errAbonos, // false = el saldo puede estar incompleto
     recargar,
     guardarFactura, cargarFotos, eliminarFactura, guardarAbono, eliminarAbono,
+    asignarCategorias, cargarFacturasRango,
   };
 }
