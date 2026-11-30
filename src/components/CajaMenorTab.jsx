@@ -365,6 +365,22 @@ export default function CajaMenorTab({ mob }) {
     return { totalAbonos, totalFacturas, saldo: totalAbonos - totalFacturas };
   }, [abonos, resumenFacturas]);
 
+  // ── Saldo que quedó en caja después de cada factura (historial corrido) ──
+  // Mismo criterio que Análisis: por fecha, y dentro del mismo día los abonos
+  // entran antes que los gastos; entre facturas del mismo día manda el orden
+  // en que se registraron (id). Si faltan datos no se muestra (no se inventa).
+  const saldoTrasFactura = useMemo(() => {
+    const mapa = new Map();
+    if (!saldoConfiable) return mapa;
+    const movs = [
+      ...abonos.map(a => ({ fecha: a.fecha || "", orden: 0, id: a.id, delta: Number(a.monto) || 0 })),
+      ...resumenFacturas.map(f => ({ fecha: f.fecha || "", orden: 1, id: f.id, delta: -(Number(f.monto) || 0), factura: true })),
+    ].sort((a, b) => a.fecha.localeCompare(b.fecha) || a.orden - b.orden || a.id - b.id);
+    let saldo = 0;
+    movs.forEach(m => { saldo += m.delta; if (m.factura) mapa.set(m.id, saldo); });
+    return mapa;
+  }, [abonos, resumenFacturas, saldoConfiable]);
+
   // ══════════════ ABONOS: lista / detalle ══════════════
   const [abonoSel, setAbonoSel]         = useState(null); // null = lista | "new" | id
   const [abonoForm, setAbonoForm]       = useState(abonoVacio);
@@ -604,7 +620,9 @@ export default function CajaMenorTab({ mob }) {
                       <th style={{ padding: "6px" }}>Fecha</th><th style={{ padding: "6px" }}>Nombre</th>
                       <th style={{ padding: "6px" }}>Concepto</th>
                       <th style={{ padding: "6px" }}>Foto</th>
-                      <th style={{ padding: "6px" }}>Valor</th><th style={{ padding: "6px" }}></th>
+                      <th style={{ padding: "6px" }}>Valor</th>
+                      <th style={{ padding: "6px" }} title="Lo que quedó en caja después de este gasto">Saldo</th>
+                      <th style={{ padding: "6px" }}></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -615,6 +633,9 @@ export default function CajaMenorTab({ mob }) {
                         <td style={{ padding: "6px" }}>{f.concepto || "—"}{f.categoria && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>{categoriaPorId(f.categoria).icon} {categoriaPorId(f.categoria).label}</div>}</td>
                         <td style={{ padding: "6px", textAlign: "center" }}>{f.tieneFotos ? "📷" : "—"}</td>
                         <td style={{ padding: "6px", fontWeight: 700, color: "#F9A826" }}>{fmtCOP(f.monto)}</td>
+                        <td style={{ padding: "6px", fontWeight: 600, whiteSpace: "nowrap", color: !saldoTrasFactura.has(f.id) ? "rgba(255,255,255,0.4)" : saldoTrasFactura.get(f.id) < 0 ? "#FF6B6B" : "rgba(255,255,255,0.85)" }}>
+                          {saldoTrasFactura.has(f.id) ? fmtCOP(saldoTrasFactura.get(f.id)) : "—"}
+                        </td>
                         <td style={{ padding: "6px", whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
                           <button onClick={() => abrirFactura(f)} style={btnTablaEditar}>Editar</button>
                           {f.tieneFotos && <button onClick={() => verImagenFactura(f)} disabled={cargandoImagenId === f.id} style={btnTablaEditar}>{cargandoImagenId === f.id ? "Cargando…" : "👁 Imagen"}</button>}
@@ -627,7 +648,7 @@ export default function CajaMenorTab({ mob }) {
                     <tr style={{ borderTop: "2px solid rgba(255,255,255,0.12)" }}>
                       <td colSpan={4} style={{ padding: "8px 6px", fontWeight: 700, color: "rgba(255,255,255,0.6)" }}>Total de las {facturasFiltradas.length} mostradas</td>
                       <td style={{ padding: "8px 6px", fontWeight: 800, color: "#F9A826" }}>{fmtCOP(totalFacturasFiltradas)}</td>
-                      <td></td>
+                      <td></td><td></td>
                     </tr>
                   </tfoot>
                 </table>
