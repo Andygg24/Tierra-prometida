@@ -365,21 +365,42 @@ export default function CajaMenorTab({ mob }) {
     return { totalAbonos, totalFacturas, saldo: totalAbonos - totalFacturas };
   }, [abonos, resumenFacturas]);
 
-  // ── Saldo que quedó en caja después de cada factura (historial corrido) ──
+  // ── Saldo que quedó en caja después de cada movimiento (historial corrido) ──
   // Mismo criterio que Análisis: por fecha, y dentro del mismo día los abonos
-  // entran antes que los gastos; entre facturas del mismo día manda el orden
-  // en que se registraron (id). Si faltan datos no se muestra (no se inventa).
-  const saldoTrasFactura = useMemo(() => {
-    const mapa = new Map();
-    if (!saldoConfiable) return mapa;
+  // entran antes que los gastos; entre movimientos del mismo tipo y día manda
+  // el orden en que se registraron (id). Si faltan datos no se muestra (no se inventa).
+  const { saldoTrasFactura, saldoTrasAbono } = useMemo(() => {
+    const porFactura = new Map(), porAbono = new Map();
+    if (!saldoConfiable) return { saldoTrasFactura: porFactura, saldoTrasAbono: porAbono };
     const movs = [
       ...abonos.map(a => ({ fecha: a.fecha || "", orden: 0, id: a.id, delta: Number(a.monto) || 0 })),
       ...resumenFacturas.map(f => ({ fecha: f.fecha || "", orden: 1, id: f.id, delta: -(Number(f.monto) || 0), factura: true })),
     ].sort((a, b) => a.fecha.localeCompare(b.fecha) || a.orden - b.orden || a.id - b.id);
     let saldo = 0;
-    movs.forEach(m => { saldo += m.delta; if (m.factura) mapa.set(m.id, saldo); });
-    return mapa;
+    movs.forEach(m => { saldo += m.delta; (m.factura ? porFactura : porAbono).set(m.id, saldo); });
+    return { saldoTrasFactura: porFactura, saldoTrasAbono: porAbono };
   }, [abonos, resumenFacturas, saldoConfiable]);
+
+  // ── Lista de Facturas con los abonos (reembolsos) intercalados ──
+  // Entran los abonos del mismo periodo que se está viendo: el rango elegido,
+  // o desde la factura más vieja mostrada; con búsqueda, los que coincidan.
+  const filasFacturas = useMemo(() => {
+    if (!facturasFiltradas.length) return [];
+    const q = busqueda.trim().toLowerCase();
+    const masVieja = facturasFiltradas.reduce((min, f) => (f.fecha && (!min || f.fecha < min) ? f.fecha : min), "");
+    const desde = filtroDesde || masVieja;
+    const abonosVisibles = abonos.filter(a => {
+      if (!a.fecha) return false;
+      if (desde && a.fecha < desde) return false;
+      if (filtroHasta && a.fecha > filtroHasta) return false;
+      if (q && ![a.concepto, a.obs, "abono", "reembolso"].some(v => (v || "").toLowerCase().includes(q))) return false;
+      return true;
+    });
+    return [
+      ...facturasFiltradas.map(f => ({ tipo: "factura", orden: 1, item: f })),
+      ...abonosVisibles.map(a => ({ tipo: "abono", orden: 0, item: a })),
+    ].sort((a, b) => (b.item.fecha || "").localeCompare(a.item.fecha || "") || b.orden - a.orden || b.item.id - a.item.id);
+  }, [facturasFiltradas, abonos, busqueda, filtroDesde, filtroHasta]);
 
   // ══════════════ ABONOS: lista / detalle ══════════════
   const [abonoSel, setAbonoSel]         = useState(null); // null = lista | "new" | id
@@ -621,32 +642,56 @@ export default function CajaMenorTab({ mob }) {
                       <th style={{ padding: "6px" }}>Concepto</th>
                       <th style={{ padding: "6px" }}>Foto</th>
                       <th style={{ padding: "6px" }}>Valor</th>
-                      <th style={{ padding: "6px" }} title="Lo que quedó en caja después de este gasto">Saldo</th>
+                      <th style={{ padding: "6px" }} title="Lo que quedó en caja después de este movimiento">Saldo</th>
                       <th style={{ padding: "6px" }}></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {facturasFiltradas.map(f => (
+                    {filasFacturas.map(({ tipo, item }) => {
+                      const saldoMapa = tipo === "abono" ? saldoTrasAbono : saldoTrasFactura;
+                      const celdaSaldo = (
+                        <td style={{ padding: "6px", fontWeight: 600, whiteSpace: "nowrap", color: !saldoMapa.has(item.id) ? "rgba(255,255,255,0.4)" : saldoMapa.get(item.id) < 0 ? "#FF6B6B" : "rgba(255,255,255,0.85)" }}>
+                          {saldoMapa.has(item.id) ? fmtCOP(saldoMapa.get(item.id)) : "—"}
+                        </td>
+                      );
+                      if (tipo === "abono") {
+                        const a = item;
+                        const abrir = () => { setTabCM(1); abrirAbono(a); };
+                        return (
+                          <tr key={`a-${a.id}`} style={{ borderTop: "1px solid rgba(255,255,255,0.06)", background: "rgba(0,201,167,0.07)", cursor: "pointer" }} onClick={abrir}>
+                            <td style={{ padding: "6px", whiteSpace: "nowrap" }}>{fmtFechaCorta(a.fecha)}</td>
+                            <td style={{ padding: "6px", color: "#00C9A7", fontWeight: 700 }}>💵 Abono / Reembolso</td>
+                            <td style={{ padding: "6px" }}>{a.concepto || "—"}</td>
+                            <td style={{ padding: "6px", textAlign: "center" }}>—</td>
+                            <td style={{ padding: "6px", fontWeight: 700, color: "#00C9A7", whiteSpace: "nowrap" }}>+ {fmtCOP(a.monto)}</td>
+                            {celdaSaldo}
+                            <td style={{ padding: "6px", whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
+                              <button onClick={abrir} style={btnTablaEditar}>Ver en Abonos</button>
+                            </td>
+                          </tr>
+                        );
+                      }
+                      const f = item;
+                      return (
                       <tr key={f.id} style={{ borderTop: "1px solid rgba(255,255,255,0.06)", cursor: "pointer" }} onClick={() => abrirFactura(f)}>
                         <td style={{ padding: "6px", whiteSpace: "nowrap" }}>{fmtFechaCorta(f.fecha)}</td>
                         <td style={{ padding: "6px", color: "white", fontWeight: 600 }}>{f.nombre || "—"}</td>
                         <td style={{ padding: "6px" }}>{f.concepto || "—"}{f.categoria && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>{categoriaPorId(f.categoria).icon} {categoriaPorId(f.categoria).label}</div>}</td>
                         <td style={{ padding: "6px", textAlign: "center" }}>{f.tieneFotos ? "📷" : "—"}</td>
                         <td style={{ padding: "6px", fontWeight: 700, color: "#F9A826" }}>{fmtCOP(f.monto)}</td>
-                        <td style={{ padding: "6px", fontWeight: 600, whiteSpace: "nowrap", color: !saldoTrasFactura.has(f.id) ? "rgba(255,255,255,0.4)" : saldoTrasFactura.get(f.id) < 0 ? "#FF6B6B" : "rgba(255,255,255,0.85)" }}>
-                          {saldoTrasFactura.has(f.id) ? fmtCOP(saldoTrasFactura.get(f.id)) : "—"}
-                        </td>
+                        {celdaSaldo}
                         <td style={{ padding: "6px", whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
                           <button onClick={() => abrirFactura(f)} style={btnTablaEditar}>Editar</button>
                           {f.tieneFotos && <button onClick={() => verImagenFactura(f)} disabled={cargandoImagenId === f.id} style={btnTablaEditar}>{cargandoImagenId === f.id ? "Cargando…" : "👁 Imagen"}</button>}
                           <button onClick={() => eliminar(f)} style={btnTablaEliminar}>Eliminar</button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                   <tfoot>
                     <tr style={{ borderTop: "2px solid rgba(255,255,255,0.12)" }}>
-                      <td colSpan={4} style={{ padding: "8px 6px", fontWeight: 700, color: "rgba(255,255,255,0.6)" }}>Total de las {facturasFiltradas.length} mostradas</td>
+                      <td colSpan={4} style={{ padding: "8px 6px", fontWeight: 700, color: "rgba(255,255,255,0.6)" }}>Total de las {facturasFiltradas.length} facturas mostradas</td>
                       <td style={{ padding: "8px 6px", fontWeight: 800, color: "#F9A826" }}>{fmtCOP(totalFacturasFiltradas)}</td>
                       <td></td><td></td>
                     </tr>
