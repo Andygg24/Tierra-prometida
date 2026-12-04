@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "../supabase.js";
-import { VALOR_CONTENEDOR } from "../utils/pagoContenedores.js";
+import { VALOR_CONTENEDOR, REGLAS_BASE } from "../utils/pagoContenedores.js";
 
 const nombreUsuarioSesion = () => {
   try { return JSON.parse(localStorage.getItem("tp_session"))?.nombre || ""; } catch { return ""; }
@@ -21,6 +21,17 @@ const rowToAjuste = (r) => ({
   creadoPor: r.creado_por || "", createdAt: r.created_at,
 });
 
+// Si la misma persona vuelve a marcar antes de `minutos`, no se registra (doble marcación).
+// Devuelve el aviso para mostrar en el kiosco, o null si se puede marcar.
+export function marcaRepetida(ultimo, nombre, minutos) {
+  if (!ultimo?.hora || !minutos) return null;
+  const hace = Date.now() - new Date(ultimo.hora).getTime();
+  if (hace < 0 || hace >= minutos * 60000) return null;
+  const hora = new Date(ultimo.hora).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
+  return { ok: false, repetida: true, nombre, tipo: ultimo.tipo, hora: new Date(ultimo.hora),
+    msg: `${nombre}: ya marcaste ${ultimo.tipo === "entrada" ? "ENTRADA" : "SALIDA"} a las ${hora}. Espera ${Math.ceil((minutos * 60000 - hace) / 60000)} min para volver a marcar.` };
+}
+
 const rowToEvento = (r) => ({
   id: r.id, sesionId: r.sesion_id, empNum: r.emp_num, tipo: r.tipo, hora: r.hora,
   via: r.via || "qr",
@@ -32,7 +43,7 @@ const rowToEvento = (r) => ({
 // sin duplicar esa lógica. `contenedoresApi` es la instancia ya montada de
 // useContenedores() en el componente, para no abrir una segunda suscripción
 // realtime a las mismas tablas.
-export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContenedor }) {
+export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContenedor, minutosEntreMarcas = REGLAS_BASE.minutosEntreMarcas }) {
   const [sesionActiva, setSesionActiva] = useState(null);
   const [ajustes,      setAjustes]      = useState([]);
   const [eventos,      setEventos]      = useState([]);
@@ -245,9 +256,11 @@ export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContene
     if (!emp) return { ok: false, msg: "QR no reconocido" };
     if (!emp.activo) return { ok: false, msg: `${emp.nombre} está inactivo` };
 
-    const { data: ultimoEvento } = await supabase.from("asistencia_eventos").select("tipo")
+    const { data: ultimoEvento } = await supabase.from("asistencia_eventos").select("tipo,hora")
       .eq("sesion_id", sesionActiva.id).eq("emp_num", num)
       .order("hora", { ascending: false }).limit(1).maybeSingle();
+    const repetida = marcaRepetida(ultimoEvento, emp.nombre, minutosEntreMarcas);
+    if (repetida) return repetida;
     const esPrimeraVez = !ultimoEvento;
     const tipo = (esPrimeraVez || ultimoEvento.tipo === "salida") ? "entrada" : "salida";
     const ahora = new Date();
@@ -285,7 +298,7 @@ export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContene
     }
 
     return { ok: true, nombre: emp.nombre, hora: ahora, tipo, yaEstaba: !esPrimeraVez };
-  }, [sesionActiva, procesos]);
+  }, [sesionActiva, procesos, minutosEntreMarcas]);
 
   // ── Registro rápido de personal temporal (nombre + documento) ─
   const registrarTemporal = useCallback(async ({ nombre, num, doc }) => {
@@ -405,7 +418,8 @@ export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContene
   }, [procesos, grupos, ajustes, sesionActiva, eventos]);
 
   return {
-    sesionActiva, ajustes, eventos, loading,
+    sesionActiva, ajustes, eventos, loading, minutosEntreMarcas,
+    recargarEventos: () => sesionActiva ? recargarEventos(sesionActiva.id) : Promise.resolve(),
     abrirSesion, cerrarSesion, registrarEscaneo, registrarTemporal,
     cambiarContenedor, movimientosSinContenedor, asignarSinContenedor,
     asignarPersona, quitarAsignado,

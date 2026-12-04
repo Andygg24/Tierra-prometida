@@ -13,21 +13,42 @@
 // 10.000. Los contenedores parciales ya se pagaron por hora y no entran aquí.
 //   Ej.: 1 contenedor y 15 h → 5 h extra → 50.000
 //        3 contenedores y 38 h → máximo 30 h → 8 h extra → 80.000
+//
+// Los números son editables desde la app (Liquidación semanal → Reglas de pago)
+// y se guardan con la fecha desde la que aplican: cada semana se calcula con
+// las reglas vigentes en su lunes, así un cambio no altera semanas anteriores.
 
 // Procesos abiertos sin saber aún el número: se crea un contenedor con este
 // prefijo y luego se le pone el número real o se pasa a uno ya creado.
 export const PREFIJO_SIN_NUMERO  = "SIN NÚMERO";
 export const esSinNumero = (num) => String(num || "").startsWith(PREFIJO_SIN_NUMERO);
 
-export const VALOR_CONTENEDOR    = 120000;
-export const HORAS_MIN_POR_CONT  = 8;
-export const HORAS_MAX_POR_CONT  = 10;
-export const VALOR_HORA_EXTRA    = 10000;
-// Margen para considerar que alguien trabajó el contenedor completo: si tiene
-// hasta 30 min menos que quien más horas hizo en ese proceso, cuenta completo.
-export const MINUTOS_TOLERANCIA  = 30;
-// Un tramo entrada→salida más corto que esto casi siempre es una doble marcación.
-const MINUTOS_TRAMO_SOSPECHOSO   = 10;
+export const REGLAS_BASE = Object.freeze({
+  valorContenedor:    120000, // valor por persona de un contenedor completo (valor por defecto al abrir)
+  horasMin:           8,      // margen mínimo por contenedor
+  horasMax:           10,     // margen máximo por contenedor; también divide el valor para el pago por horas
+  valorHoraExtra:     10000,  // por cada hora completa sobre horasMax × contenedores
+  toleranciaMin:      30,     // hasta estos minutos menos que el grupo todavía cuenta como completo
+  minutosEntreMarcas: 10,     // dos marcas de la misma persona más seguidas que esto se ignoran (doble marcación)
+});
+export const CAMPOS_REGLAS = [
+  ["valorContenedor",    "Valor del contenedor por persona", "$"],
+  ["horasMin",           "Horas mínimas por contenedor",      "h"],
+  ["horasMax",           "Horas máximas por contenedor",      "h"],
+  ["valorHoraExtra",     "Valor de la hora extra",            "$"],
+  ["toleranciaMin",      "Tolerancia para contar completo",   "min"],
+  ["minutosEntreMarcas", "Ignorar marcas repetidas dentro de", "min"],
+];
+
+// Compatibilidad: valores por defecto con los nombres de antes.
+export const VALOR_CONTENEDOR   = REGLAS_BASE.valorContenedor;
+export const HORAS_MIN_POR_CONT = REGLAS_BASE.horasMin;
+export const HORAS_MAX_POR_CONT = REGLAS_BASE.horasMax;
+export const VALOR_HORA_EXTRA   = REGLAS_BASE.valorHoraExtra;
+
+// Alerta en pantalla cuando un proceso lleva abierto más que esto (alguien olvidó cerrarlo).
+export const HORAS_ALERTA_PROCESO_ABIERTO = 14;
+export const horasDesde = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
 
 const HORA_MS = 3600000;
 const horaFmt = (iso) => new Date(iso).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
@@ -37,13 +58,34 @@ export const horasFmt = (ms) => {
   const min = Math.round((ms || 0) / 60000);
   return `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m`;
 };
-export const fmtCOP = (v) => `$ ${Math.round(v || 0).toLocaleString("es-CO")}`;
+export const fmtCOP = (v) => `${v < 0 ? "-" : ""}$ ${Math.abs(Math.round(v || 0)).toLocaleString("es-CO")}`;
+export const fechaLocalISO = (d = new Date()) => {
+  const x = new Date(d);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+};
+
+// Lunes 00:00 (hora local) de la semana de `fecha`.
+export function lunesDe(fecha = new Date()) {
+  const d = new Date(fecha); d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+
+// Reglas que aplican en `fecha`: la última versión cuyo "desde" (AAAA-MM-DD)
+// no es posterior al lunes de esa semana. Sin historial → REGLAS_BASE.
+export function reglasVigentes(historial, fecha = new Date()) {
+  const lunes = fechaLocalISO(lunesDe(fecha));
+  const v = [...(historial || [])].filter(r => r.desde <= lunes).sort((a, b) => a.desde.localeCompare(b.desde)).pop();
+  const r = { ...REGLAS_BASE };
+  if (v) for (const k of Object.keys(REGLAS_BASE)) if (Number.isFinite(Number(v[k])) && v[k] !== "" && v[k] !== null) r[k] = Number(v[k]);
+  return r;
+}
 
 // Horas de UNA persona en UN proceso: suma cada tramo entrada→salida.
 // `cerrado`: el proceso ya terminó → una entrada sin salida es una
 // observación y ese tramo NO se cuenta (no se sabe cuándo salió).
 // Con el proceso abierto, el tramo en curso se cuenta hasta ahora (solo para ver en vivo).
-export function horasEnProceso(eventos, { cerrado }) {
+export function horasEnProceso(eventos, { cerrado, reglas = REGLAS_BASE }) {
   const evs = [...eventos].sort((a, b) => new Date(a.hora) - new Date(b.hora));
   const obs = [];
   let ms = 0, enCursoMs = 0, abierta = null;
@@ -55,7 +97,7 @@ export function horasEnProceso(eventos, { cerrado }) {
       obs.push(`Marcó salida a las ${horaFmt(e.hora)} sin una entrada antes`);
     } else {
       const tramo = new Date(e.hora) - new Date(abierta.hora);
-      if (tramo < MINUTOS_TRAMO_SOSPECHOSO * 60000) {
+      if (tramo < reglas.minutosEntreMarcas * 60000) {
         obs.push(`Entrada ${horaFmt(abierta.hora)} y salida ${horaFmt(e.hora)} con solo ${Math.round(tramo / 60000)} min de diferencia — posible doble marcación`);
       }
       ms += tramo;
@@ -69,39 +111,34 @@ export function horasEnProceso(eventos, { cerrado }) {
   }
   const entradas = evs.filter(e => e.tipo === "entrada").length;
   if (entradas > 1) obs.push(`Salió y volvió a entrar ${entradas - 1} vez/veces`);
-  return { ms, enCursoMs, sinSalida, sigueAdentro: sinSalida && !cerrado, obs, eventos: evs };
+  const corregidas = evs.filter(e => e.via === "correccion").length;
+  if (corregidas) obs.push(`${corregidas} marcación(es) corregida(s) a mano — ver historial de correcciones`);
+  return { ms, enCursoMs, sinSalida, sigueAdentro: sinSalida && !cerrado, obs, eventos: evs, corregidas };
 }
 
 // Pago de cada persona en UN proceso (sin ajustes ni horas extra semanales).
 // Devuelve Map num → { ms, enCursoMs, sinSalida, sigueAdentro, obs, eventos, parcial, pago, valorHora }.
 // Completo: se paga el valor del contenedor. Parcial (trabajó menos que el
-// grupo): horas × (valor ÷ 10), sin pasar del valor del contenedor.
+// grupo): horas × (valor ÷ horasMax), sin pasar del valor del contenedor.
 // Con el proceso abierto es un estimado: quien sigue adentro cuenta hasta ahora.
-export function pagosDelProceso(eventosSesion, { valor, cerrado }) {
+export function pagosDelProceso(eventosSesion, { valor, cerrado, reglas = REGLAS_BASE }) {
   const nums = [...new Set(eventosSesion.filter(e => e.tipo === "entrada").map(e => e.empNum))];
-  const horas = new Map(nums.map(num => [num, horasEnProceso(eventosSesion.filter(e => e.empNum === num), { cerrado })]));
+  const horas = new Map(nums.map(num => [num, horasEnProceso(eventosSesion.filter(e => e.empNum === num), { cerrado, reglas })]));
   const efectivo = (h) => h.ms + h.enCursoMs;
   // Entradas sin salida (proceso cerrado) no sirven de referencia: no se sabe cuánto trabajaron.
   const referenciaMs = Math.max(0, ...[...horas.values()].filter(h => !(cerrado && h.sinSalida)).map(efectivo));
-  const valorHora = valor / HORAS_MAX_POR_CONT;
+  const valorHora = valor / reglas.horasMax;
+  // Con horasMax o más ya cumplió el contenedor, aunque el grupo haya seguido (lo de más va a horas extra).
+  const completoMs = Math.min(referenciaMs, reglas.horasMax * HORA_MS);
   const res = new Map();
   for (const [num, h] of horas) {
-    // Con 10 h o más ya cumplió el contenedor, aunque el grupo haya seguido (lo de más va a horas extra).
-    const completoMs = Math.min(referenciaMs, HORAS_MAX_POR_CONT * HORA_MS);
-    const parcial = !(cerrado && h.sinSalida) && efectivo(h) < completoMs - MINUTOS_TOLERANCIA * 60000;
+    const parcial = !(cerrado && h.sinSalida) && efectivo(h) < completoMs - reglas.toleranciaMin * 60000;
     const pago = parcial ? Math.min(valor, Math.round(efectivo(h) / HORA_MS * valorHora)) : valor;
     const obs = [...h.obs];
     if (parcial) obs.push(`Trabajó ${horasFmt(efectivo(h))} de ${horasFmt(referenciaMs)} del grupo — se paga por horas: ${horasFmt(efectivo(h))} × ${fmtCOP(valorHora)} = ${fmtCOP(pago)}`);
     res.set(num, { ...h, obs, parcial, pago, valorHora, referenciaMs });
   }
   return res;
-}
-
-// Lunes 00:00 (hora local) de la semana de `fecha`.
-export function lunesDe(fecha = new Date()) {
-  const d = new Date(fecha); d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d;
 }
 
 // Ajustes de pago que pertenecen a un proceso: mismo contenedor y hechos
@@ -118,10 +155,10 @@ export function ajustesDeSesion(sesion, ajustes) {
 // persona + ajustes (los generales se reparten entre quienes trabajaron).
 // Las horas extra no van aquí: se calculan en la semana.
 // sesion: { id, contenedorId, valorBase, abiertaEn, cerradaEn, activa, asignados }
-export function liquidarContenedor({ sesion, eventos, ajustes = [] }) {
+export function liquidarContenedor({ sesion, eventos, ajustes = [], reglas = REGLAS_BASE }) {
   const cerrado = !sesion.activa;
   const evs = eventos.filter(e => e.sesionId === sesion.id);
-  const pagos = pagosDelProceso(evs, { valor: sesion.valorBase, cerrado });
+  const pagos = pagosDelProceso(evs, { valor: sesion.valorBase, cerrado, reglas });
   const nums = [...pagos.keys()];
   const aj = ajustesDeSesion(sesion, ajustes);
   const generales = aj.filter(a => !a.empNum);
@@ -147,9 +184,10 @@ export function liquidarContenedor({ sesion, eventos, ajustes = [] }) {
 
 // Liquidación semanal.
 // sesiones: [{ id, contenedorId, numContenedor, valorBase, abiertaEn, cerradaEn, activa, asignados }]
-// eventos:  [{ sesionId, empNum, tipo, hora }]
+// eventos:  [{ sesionId, empNum, tipo, hora, via? }]
 // ajustes:  [{ contenedorId, empNum|null, concepto, monto, createdAt }] (se ligan al proceso por contenedor y hora)
-export function liquidarSemana({ sesiones, eventos, ajustes = [] }) {
+// reglas:   las vigentes para la semana (reglasVigentes(historial, lunes)).
+export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLAS_BASE }) {
   const personas = new Map();
   const persona = (num) => {
     if (!personas.has(num)) personas.set(num, { num, procesos: [], obs: [], ajustes: [] });
@@ -157,11 +195,11 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [] }) {
   };
 
   for (const s of sesiones) {
-    const liq = liquidarContenedor({ sesion: s, eventos, ajustes });
+    const liq = liquidarContenedor({ sesion: s, eventos, ajustes, reglas });
     const etiqueta = `${s.numContenedor} (${diaHoraFmt(s.abiertaEn)})`;
     for (const h of liq.personas) {
       const p = persona(h.num);
-      p.procesos.push({ sesionId: s.id, numContenedor: s.numContenedor, abiertaEn: s.abiertaEn, valor: s.valorBase, ms: h.ms, parcial: h.parcial, pago: h.pago, activa: s.activa });
+      p.procesos.push({ sesionId: s.id, numContenedor: s.numContenedor, abiertaEn: s.abiertaEn, valor: s.valorBase, ms: h.ms, parcial: h.parcial, pago: h.pago, valorHora: h.valorHora, activa: s.activa });
       h.obs.forEach(o => p.obs.push(`${etiqueta}: ${o}`));
       if (s.activa) p.obs.push(`${etiqueta}: el proceso sigue abierto — sus horas y pago pueden cambiar`);
       h.ajustes.forEach(a => p.ajustes.push({ concepto: `${a.concepto} — ${s.numContenedor}`, monto: a.monto }));
@@ -177,12 +215,12 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [] }) {
     const contenedores = completos.length;
     const ms = p.procesos.reduce((s, x) => s + x.ms, 0);
     const msCompletos = completos.reduce((s, x) => s + x.ms, 0);
-    const horasMin = contenedores * HORAS_MIN_POR_CONT;
-    const horasMax = contenedores * HORAS_MAX_POR_CONT;
+    const horasMin = contenedores * reglas.horasMin;
+    const horasMax = contenedores * reglas.horasMax;
     // Horas extra: solo con los contenedores completos y solo horas completas.
     const horasExtra = contenedores ? Math.max(0, Math.floor(msCompletos / HORA_MS - horasMax + 1e-9)) : 0;
     const base = p.procesos.reduce((s, x) => s + x.pago, 0);
-    const valorExtra = horasExtra * VALOR_HORA_EXTRA;
+    const valorExtra = horasExtra * reglas.valorHoraExtra;
     const totalAjustes = p.ajustes.reduce((s, a) => s + a.monto, 0);
     return {
       num: p.num, procesos: p.procesos, contenedores, parciales: parciales.length,

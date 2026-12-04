@@ -8,7 +8,10 @@ import { useAsistenciaQR } from "../hooks/useAsistenciaQR.js";
 import { useRostros } from "../hooks/useRostros.js";
 import BiometricoPanel, { PasoTitulo } from "./AsistenciaBiometrico.jsx";
 import LiquidacionSemanal from "./LiquidacionSemanal.jsx";
-import { liquidarContenedor, horasFmt, PREFIJO_SIN_NUMERO, esSinNumero, VALOR_CONTENEDOR } from "../utils/pagoContenedores.js";
+import { liquidarContenedor, horasFmt, PREFIJO_SIN_NUMERO, esSinNumero } from "../utils/pagoContenedores.js";
+import { useReglasPago } from "../hooks/useReglasPago.js";
+import { cargarCorrecciones } from "../utils/asistenciaControl.js";
+import CorregirMarcaciones from "./CorregirMarcaciones.jsx";
 import { buildInformeContenedor } from "../utils/informesAsistencia.js";
 import { comprimirImagen } from "../utils/imagenes.js";
 import CustomSelect from "./CustomSelect.jsx";
@@ -43,7 +46,9 @@ export default function AsistenciaTab() {
   const { empleados, loading: loadingPersonal, recargarEmpleados } = usePersonal();
   const { procesos, grupos, guardarGrupo, guardarContenedor, eliminarContenedor, loading: loadingCont } = useContenedores();
   const { agregarLiquidacion } = useLiquidaciones();
-  const asisQR = useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContenedor });
+  const reglasPago = useReglasPago();
+  const reglasHoy = reglasPago.reglasPara();
+  const asisQR = useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContenedor, minutosEntreMarcas: reglasHoy.minutosEntreMarcas });
   const rostros = useRostros();
 
   // Si alguien con rostro o con movimientos no está en la lista de Personal de
@@ -119,7 +124,7 @@ export default function AsistenciaTab() {
       {modo === "semana" && (
         <LiquidacionSemanal
           procesos={procesos} empleados={empleadosInformes}
-          agregarLiquidacion={agregarLiquidacion}
+          agregarLiquidacion={agregarLiquidacion} reglasPago={reglasPago}
           verPrevia={verPrevia} showToast={showToast}
         />
       )}
@@ -132,6 +137,7 @@ export default function AsistenciaTab() {
               seccion={seccion}
               asisQR={asisQR} procesos={procesos} grupos={grupos} empleados={empleadosInformes}
               guardarContenedor={guardarContenedor} eliminarContenedor={eliminarContenedor}
+              reglasPago={reglasPago}
               verPrevia={verPrevia} showToast={showToast}
             />
           )}
@@ -148,7 +154,7 @@ export default function AsistenciaTab() {
 // El Biométrico lo muestra en dos partes alrededor de la cámara:
 // seccion="inicio" → paso 1 (abrir el proceso / su estado);
 // seccion="resto"  → pasos 3 y 4 (revisar quién vino, pagar y cerrar).
-function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarContenedor, eliminarContenedor, verPrevia, showToast }) {
+function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarContenedor, eliminarContenedor, reglasPago, verPrevia, showToast }) {
   const {
     sesionActiva, ajustes, eventos, abrirSesion, cerrarSesion, registrarTemporal,
     cambiarContenedor, movimientosSinContenedor, asignarSinContenedor,
@@ -157,7 +163,10 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
 
   const [contenedorSel, setContenedorSel] = useState("");
   const [turnoSel, setTurnoSel]           = useState("Día");
-  const [valorBaseInput, setValorBaseInput] = useState(String(VALOR_CONTENEDOR));
+  const [valorBaseInput, setValorBaseInput] = useState(null); // null = el de las reglas vigentes
+  const valorPorDefecto = reglasPago.reglasPara().valorContenedor;
+  const reglasSesion = reglasPago.reglasPara(sesionActiva?.abiertaEn);
+  const [corrigiendo, setCorrigiendo] = useState(false);
   const [mostrarNuevo, setMostrarNuevo]   = useState(false);
   const [numNuevo, setNumNuevo]           = useState("");
   const [fechaNuevo, setFechaNuevo]       = useState(hoyISO());
@@ -213,7 +222,7 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
       contenedorId = await crearContenedor(etiqueta, hoyISO());
       if (!contenedorId) { setAbriendo(false); showToast("No se pudo abrir el proceso sin número", false); return; }
     }
-    const r = await abrirSesion({ contenedorId, turno: turnoSel, valorBase: Number(valorBaseInput) || VALOR_CONTENEDOR });
+    const r = await abrirSesion({ contenedorId, turno: turnoSel, valorBase: Number(valorBaseInput ?? valorPorDefecto) || valorPorDefecto });
     setAbriendo(false);
     if (!r.ok) showToast(r.msg || "No se pudo abrir la sesión", false);
     else { setContenedorSel(""); showToast("Proceso abierto — ahora activa el reconocimiento"); }
@@ -302,9 +311,10 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
     showToast(`${r.personas} persona(s) asignada(s) al contenedor`);
   };
 
-  const informe = (sesion) => buildInformeContenedor({
+  const informe = async (sesion) => buildInformeContenedor({
     sesion, numContenedor: contenedorActivo?.numContenedor || `#${sesionActiva.contenedorId}`,
-    eventos, ajustes, nombreDe, docDe,
+    eventos, ajustes, nombreDe, docDe, reglas: reglasSesion,
+    correcciones: (await cargarCorrecciones([sesion.id])).correcciones,
   });
   const onVerVistaPrevia = async () => {
     const html = await informe(sesionActiva);
@@ -428,7 +438,7 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
           </div>
           <div style={{ flex:"1 1 160px" }}>
             <div style={lbl}>Valor del contenedor (por persona)</div>
-            <input type="number" value={valorBaseInput} onChange={e => setValorBaseInput(e.target.value)} style={inp} />
+            <input type="number" value={valorBaseInput ?? String(valorPorDefecto)} onChange={e => setValorBaseInput(e.target.value)} style={inp} />
           </div>
         </div>
         <button onClick={onAbrirSesion} disabled={abriendo} style={{ ...btnPrimario(false, abriendo), width:"100%", padding:"11px", fontSize:13 }}>
@@ -501,11 +511,18 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
   // ── Pasos 3 y 4: solo con un proceso abierto ──
   if (!sesionActiva) return null;
   // Estimado en vivo (mismo cálculo del informe): quien se fue antes que el grupo ya sale "por horas".
-  const liqVivo = liquidarContenedor({ sesion: sesionActiva, eventos, ajustes });
+  const liqVivo = liquidarContenedor({ sesion: sesionActiva, eventos, ajustes, reglas: reglasSesion });
   const totalPago = liqVivo.total;
 
   return (
     <>
+      {corrigiendo && (
+        <CorregirMarcaciones
+          sesion={sesionActiva} numContenedor={contenedorActivo?.numContenedor || `#${sesionActiva.contenedorId}`}
+          eventos={eventos} empleados={empleados} nombreDe={nombreDe} showToast={showToast}
+          onCambio={asisQR.recargarEventos} onClose={() => setCorrigiendo(false)}
+        />
+      )}
       <div style={card}>
         <PasoTitulo n={3} titulo="Revisar quién vino"
           sub="Quien marca con su cara aparece aquí solo. Agrega a alguien a mano solo si no tiene rostro registrado (marca con QR)." />
@@ -627,6 +644,7 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
           </>
         )}
         <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+          <button onClick={() => setCorrigiendo(true)} style={{ ...btnSecundario, textAlign:"left" }}>✏️ Corregir marcaciones (alguien olvidó marcar o marcó doble)</button>
           <button onClick={onVerVistaPrevia} style={{ ...btnSecundario, textAlign:"left" }}>👁 Ver el informe antes de cerrar</button>
           <button onClick={onCerrarSesion} style={{ ...btnPrimario(false,false), padding:"11px", fontSize:13 }}>🏁 Cerrar el proceso y ver el informe final</button>
         </div>
