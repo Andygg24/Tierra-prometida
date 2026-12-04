@@ -1,0 +1,206 @@
+// Informes para gerencia:
+//  · buildInformeContenedor → informe individual de un contenedor (proceso) con su liquidación.
+//  · buildInformeSemana     → informe grupal de la semana: todos los contenedores y todas las personas.
+// Los dos usan el mismo cálculo (pagoContenedores.js), así que siempre cuadran entre sí.
+import { cargarLogoBase64 } from "./qrAsistencia.js";
+import {
+  liquidarContenedor, horasEnProceso, horasFmt, fmtCOP, esSinNumero,
+  HORAS_MIN_POR_CONT, HORAS_MAX_POR_CONT, VALOR_HORA_EXTRA,
+} from "./pagoContenedores.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const hora = (iso) => new Date(iso).toLocaleTimeString("es-CO", { hour:"2-digit", minute:"2-digit" });
+const fechaLarga = (iso) => new Date(iso).toLocaleDateString("es-CO", { weekday:"long", day:"2-digit", month:"long", year:"numeric" });
+const diaHora = (iso) => new Date(iso).toLocaleString("es-CO", { weekday:"short", day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit" });
+const diaCorto = (d) => d.toLocaleDateString("es-CO", { weekday:"short", day:"2-digit", month:"short" });
+
+const ESTILOS = `
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:Arial,Helvetica,sans-serif;background:#fff;color:#1a1a1a;padding:24px;font-size:12px}
+  .header{text-align:center;border-bottom:3px solid #845EF7;padding-bottom:14px;margin-bottom:18px}
+  .header img{width:38px;height:38px;object-fit:contain;margin:0 auto 4px}
+  .htitle{color:#845EF7;font-size:20px;font-weight:800}
+  .sub{color:#666;font-size:12px;margin-top:3px}
+  .badge{display:inline-block;background:#fef3c7;color:#92400e;padding:2px 10px;border-radius:20px;font-size:9px;font-weight:800;margin-top:6px}
+  .stats{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  .stat{flex:1;min-width:100px;background:#f5f3ff;border-radius:10px;padding:10px;text-align:center}
+  .stl{font-size:9px;color:#666;text-transform:uppercase;letter-spacing:0.4px}
+  .stv{font-size:14px;font-weight:800;color:#1a1a1a;margin-top:2px}
+  .sec{font-size:13px;font-weight:800;color:#6d28d9;background:#ede9fe;border-left:4px solid #6d28d9;padding:7px 12px;margin:18px 0 10px;border-radius:0 6px 6px 0}
+  .regla{font-size:10px;color:#555;background:#fafafa;border:1px solid #eee;border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.5}
+  table{width:100%;border-collapse:collapse;font-size:11px}
+  th{background:#6d28d9;color:#fff;padding:7px 8px;text-align:left}
+  td{padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top}
+  tfoot td{font-weight:800;background:#f5f3ff;border-top:2px solid #ddd6fe}
+  .r{text-align:right;white-space:nowrap}.c{text-align:center}
+  .nota{font-weight:400;color:#b45309;font-size:9px}
+  .fotos{display:flex;flex-wrap:wrap;margin-top:8px}
+  .obs{background:#fff7ed;border-left:3px solid #f59e0b;border-radius:0 6px 6px 0;padding:8px 10px 8px 26px;font-size:11px;color:#7c2d12;line-height:1.6}
+  .total{display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#6d28d9;border-top:2px solid #ede9fe;padding-top:10px;margin-top:10px}
+  @media print{body{padding:10px}}`;
+
+const pie = () => `<div style="text-align:center;font-size:9px;color:#bbb;margin-top:24px;border-top:1px solid #f0f0f0;padding-top:10px">
+  Generado el ${new Date().toLocaleString("es-CO")} · JARVIS · Tierra Prometida Trading</div>`;
+
+const encabezado = (logo, sub, badge) => `<div class="header">
+  ${logo ? `<img src="${logo}"/>` : ""}
+  <div class="htitle">TIERRA PROMETIDA TRADING</div>
+  <div class="sub">${sub}</div>
+  ${badge ? `<div class="badge">${badge}</div>` : ""}
+</div>`;
+
+// ── Informe individual de un contenedor ──────────────────────────────
+// sesion: { id, contenedorId, turno, valorBase, abiertaEn, cerradaEn, activa, asignados, fotos }
+// Para el informe de cierre se pasa la sesión ya con activa:false y cerradaEn = ahora.
+export async function buildInformeContenedor({ sesion, numContenedor, eventos, ajustes = [], nombreDe, docDe = (n) => n }) {
+  const logo = await cargarLogoBase64();
+  const cerrado = !sesion.activa;
+  const liq = liquidarContenedor({ sesion, eventos, ajustes });
+  const evsSesion = eventos.filter(e => e.sesionId === sesion.id);
+  const porNum = new Map(liq.personas.map(p => [p.num, p]));
+  const todas = [...liq.personas.map(p => p.num), ...liq.noVinieron]
+    .sort((a, b) => String(nombreDe(a)).localeCompare(String(nombreDe(b))));
+  const observaciones = [];
+
+  const filas = todas.map(num => {
+    const p = porNum.get(num);
+    const h = p || horasEnProceso(evsSesion.filter(e => e.empNum === num), { cerrado });
+    const movimientos = h.eventos.length
+      ? h.eventos.map(e => `<span style="color:${e.tipo === "entrada" ? "#1D6F42" : "#e53935"}">${e.tipo === "entrada" ? "↳" : "↰"} ${hora(e.hora)}</span>`).join(" · ")
+      : "—";
+    const ultimo = h.eventos[h.eventos.length - 1];
+    const estado = !p ? "✖ No llegó" : ultimo?.tipo === "entrada" ? (cerrado ? "⚠️ Sin salida" : "🟢 Adentro") : "🔴 Salió";
+    if (!p) observaciones.push({ num, texto: "Estaba asignado pero no marcó entrada — no se le paga este contenedor" });
+    h.obs.forEach(o => observaciones.push({ num, texto: o }));
+    const ok = p && !(cerrado && h.sinSalida);
+    return `<tr>
+      <td><strong>${esc(nombreDe(num))}</strong><div style="color:#888;font-size:10px">${esc(docDe(num))}</div></td>
+      <td class="c" style="color:${ok ? "#1D6F42" : "#e53935"};font-weight:700;white-space:nowrap">${estado}</td>
+      <td style="font-size:10px">${movimientos}</td>
+      <td class="c" style="font-weight:700;white-space:nowrap">${p ? horasFmt(h.ms + h.enCursoMs) : "—"}${h.enCursoMs ? '<div class="nota" style="color:#999">en curso</div>' : ""}${h.ms > HORAS_MAX_POR_CONT * 3600000 ? `<div class="nota">más de ${HORAS_MAX_POR_CONT} h</div>` : ""}</td>
+      <td class="r">${p ? fmtCOP(p.pago) : "—"}${p?.parcial ? `<div class="nota">por horas (${fmtCOP(p.valorHora)}/h)</div>` : ""}</td>
+      <td class="r">${p?.totalAjustes ? fmtCOP(p.totalAjustes) : "—"}</td>
+      <td class="r" style="font-weight:800">${p ? fmtCOP(p.total) : "—"}</td>
+      <td class="c">${h.obs.length || !p ? "⚠️" : "✓"}</td>
+    </tr>`;
+  }).join("");
+
+  const sumaPagos = liq.personas.reduce((s, p) => s + p.pago, 0);
+  const sumaAjustes = liq.personas.reduce((s, p) => s + p.totalAjustes, 0);
+  const obsHtml = observaciones.map(o => `<li><strong>${esc(nombreDe(o.num))}:</strong> ${esc(o.texto)}</li>`).join("");
+  const ajHtml = liq.ajustes.map(a => `<tr><td>${esc(a.concepto)}</td><td>${a.empNum ? esc(nombreDe(a.empNum)) : "General (repartido entre todos)"}</td><td class="r">${fmtCOP(a.monto)}</td></tr>`).join("");
+  const fotos = (sesion.fotos || []).map(f => `<img src="${f}" style="width:140px;height:140px;object-fit:cover;border-radius:10px;margin:4px" />`).join("");
+  const sinNum = esSinNumero(numContenedor);
+
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+<title>Informe contenedor ${esc(numContenedor)}</title><style>${ESTILOS}</style></head><body>
+  ${encabezado(logo, `Informe y liquidación del contenedor <strong>${esc(numContenedor)}</strong>`,
+    !cerrado ? "⏱ PROCESO EN CURSO — VISTA PREVIA" : sinNum ? "⚠️ PROCESO SIN NÚMERO DE CONTENEDOR" : "")}
+
+  <div class="stats">
+    <div class="stat"><div class="stl">Fecha</div><div class="stv">${fechaLarga(sesion.abiertaEn)}</div></div>
+    <div class="stat"><div class="stl">Turno</div><div class="stv">${esc(sesion.turno || "—")}</div></div>
+    <div class="stat"><div class="stl">Inicio</div><div class="stv">${hora(sesion.abiertaEn)}</div></div>
+    <div class="stat"><div class="stl">Fin</div><div class="stv">${sesion.cerradaEn ? hora(sesion.cerradaEn) : "En curso"}</div></div>
+    <div class="stat"><div class="stl">Duración</div><div class="stv">${horasFmt(liq.duracionMs)}</div></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="stl">Personas</div><div class="stv">${liq.personas.length}${liq.noVinieron.length ? ` <span style="font-size:10px;color:#e53935">(+${liq.noVinieron.length} no vino)</span>` : ""}</div></div>
+    <div class="stat"><div class="stl">Contenedor completo</div><div class="stv">${liq.completos}</div></div>
+    <div class="stat"><div class="stl">Por horas</div><div class="stv">${liq.parciales}</div></div>
+    <div class="stat"><div class="stl">Valor por persona</div><div class="stv">${fmtCOP(sesion.valorBase)}</div></div>
+    <div class="stat"><div class="stl">Total contenedor</div><div class="stv">${fmtCOP(liq.total)}</div></div>
+  </div>
+
+  <div class="regla">Cada persona cobra el valor del contenedor (${fmtCOP(sesion.valorBase)}). Quien trabajó menos que el grupo (se fue antes o llegó tarde) cobra por horas: ${fmtCOP(sesion.valorBase)} ÷ ${HORAS_MAX_POR_CONT} = ${fmtCOP(sesion.valorBase / HORAS_MAX_POR_CONT)} por hora. El margen de un contenedor es de ${HORAS_MIN_POR_CONT} a ${HORAS_MAX_POR_CONT} h; <strong>las horas extra no se pagan aquí</strong>, se suman con los demás contenedores de la semana en la liquidación semanal (${fmtCOP(VALOR_HORA_EXTRA)} por hora sobre el máximo).</div>
+
+  <div class="sec">Asistencia, horas y liquidación por persona</div>
+  <table>
+    <thead><tr><th>Persona</th><th class="c">Estado</th><th>Movimientos (↳ entrada · ↰ salida)</th><th class="c">Horas</th><th class="r">Pago</th><th class="r">Ajustes</th><th class="r">Total</th><th class="c">Obs.</th></tr></thead>
+    <tbody>${filas || `<tr><td colspan="8" class="c" style="color:#999;padding:16px">Nadie marcó en este proceso.</td></tr>`}</tbody>
+    ${filas ? `<tfoot><tr><td colspan="4">Total del contenedor</td><td class="r">${fmtCOP(sumaPagos)}</td><td class="r">${fmtCOP(sumaAjustes)}</td><td class="r">${fmtCOP(liq.total)}</td><td></td></tr></tfoot>` : ""}
+  </table>
+
+  ${obsHtml ? `<div class="sec">⚠️ Observaciones para revisar</div><ul class="obs">${obsHtml}</ul>` : ""}
+  ${ajHtml ? `<div class="sec">Ajustes de pago</div><table><thead><tr><th>Concepto</th><th>Para</th><th class="r">Monto</th></tr></thead><tbody>${ajHtml}</tbody></table>` : ""}
+  ${fotos ? `<div class="sec">Foto de evidencia del grupo</div><div class="fotos">${fotos}</div>` : ""}
+  ${pie()}
+</body></html>`;
+}
+
+// ── Informe grupal de la semana ──────────────────────────────────────
+// filas: resultado de liquidarSemana. sesiones con numContenedor.
+export async function buildInformeSemana({ lunes, filas, sesiones, eventos, ajustes, nombreDe }) {
+  const logo = await cargarLogoBase64();
+  const domingo = new Date(lunes); domingo.setDate(domingo.getDate() + 6);
+  const pagables = filas.filter(f => f.procesos.length > 0);
+  const total = pagables.reduce((s, f) => s + f.total, 0);
+  const totalExtra = pagables.reduce((s, f) => s + f.valorExtra, 0);
+  const conObs = filas.filter(f => f.obs.length);
+
+  // Resumen por contenedor (lo que cuesta cada uno, sin horas extra).
+  const porCont = sesiones.map(s => ({ s, liq: liquidarContenedor({ sesion: s, eventos, ajustes }) }));
+  const totalConts = porCont.reduce((t, x) => t + x.liq.total, 0);
+  const contHtml = porCont.map(({ s, liq }) => `<tr>
+    <td><strong>${esc(s.numContenedor)}</strong>${esSinNumero(s.numContenedor) ? '<div class="nota">sin número</div>' : ""}</td>
+    <td style="white-space:nowrap">${diaHora(s.abiertaEn)}</td>
+    <td>${esc(s.turno || "")}</td>
+    <td class="c">${horasFmt(liq.duracionMs)}${s.activa ? '<div class="nota">sigue abierto</div>' : ""}</td>
+    <td class="c">${liq.personas.length}</td>
+    <td class="c">${liq.completos}</td>
+    <td class="c">${liq.parciales || "—"}</td>
+    <td class="r">${fmtCOP(s.valorBase)}</td>
+    <td class="r" style="font-weight:800">${fmtCOP(liq.total)}</td>
+  </tr>`).join("");
+
+  const filasHtml = filas.map(f => `<tr>
+    <td><strong>${esc(nombreDe(f.num))}</strong><div style="color:#888;font-size:10px">${esc(f.num)}</div></td>
+    <td style="font-size:10px">${f.procesos.map(p => `${esc(p.numContenedor)} · ${horasFmt(p.ms)} · ${fmtCOP(p.pago)}${p.parcial ? ' <b style="color:#b45309">POR HORAS</b>' : ""}`).join("<br>") || "—"}</td>
+    <td class="c">${f.contenedores}${f.parciales ? `<div class="nota">+${f.parciales} por horas</div>` : ""}</td>
+    <td class="c" style="white-space:nowrap"><strong>${horasFmt(f.ms)}</strong>${f.contenedores ? `<div style="color:#888;font-size:10px">margen ${f.horasMin}–${f.horasMax} h</div>` : ""}</td>
+    <td class="r">${fmtCOP(f.base)}</td>
+    <td class="r">${f.horasExtra ? `${f.horasExtra} h · ${fmtCOP(f.valorExtra)}` : "—"}</td>
+    <td class="r">${f.totalAjustes ? fmtCOP(f.totalAjustes) : "—"}</td>
+    <td class="r" style="font-weight:800">${fmtCOP(f.total)}</td>
+    <td class="c">${f.obs.length ? `⚠️ ${f.obs.length}` : "✓"}</td>
+  </tr>`).join("");
+
+  const obsHtml = conObs.map(f => `<div class="obs" style="padding-left:10px;margin-bottom:6px"><strong>${esc(nombreDe(f.num))}</strong><ul style="margin:4px 0 0 16px">${f.obs.map(o => `<li>${esc(o)}</li>`).join("")}</ul></div>`).join("");
+  const abiertos = sesiones.filter(s => s.activa);
+
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+<title>Liquidación semanal ${diaCorto(lunes)}</title><style>${ESTILOS}</style></head><body>
+  ${encabezado(logo, `Informe grupal y liquidación semanal — ${diaCorto(lunes)} a ${diaCorto(domingo)} ${domingo.getFullYear()}`,
+    abiertos.length ? `⏱ ${abiertos.length} PROCESO(S) SIGUEN ABIERTOS — CIFRAS PRELIMINARES` : "")}
+
+  <div class="stats">
+    <div class="stat"><div class="stl">Contenedores</div><div class="stv">${sesiones.length}</div></div>
+    <div class="stat"><div class="stl">Personas</div><div class="stv">${pagables.length}</div></div>
+    <div class="stat"><div class="stl">Pago contenedores</div><div class="stv">${fmtCOP(totalConts)}</div></div>
+    <div class="stat"><div class="stl">Horas extra</div><div class="stv">${fmtCOP(totalExtra)}</div></div>
+    <div class="stat"><div class="stl">Total semana</div><div class="stv">${fmtCOP(total)}</div></div>
+  </div>
+  <div class="regla">Cada contenedor se paga al valor del proceso y tiene un margen de ${HORAS_MIN_POR_CONT} a ${HORAS_MAX_POR_CONT} horas (2 contenedores 16–20 h, 3 contenedores 24–30 h…). Se suman las horas de la semana de cada persona; cada hora completa por encima del máximo se paga a ${fmtCOP(VALOR_HORA_EXTRA)}. Quien trabajó menos que el grupo en un contenedor cobra ese contenedor por horas (valor ÷ ${HORAS_MAX_POR_CONT}) y ese contenedor no cuenta para horas extra. Una entrada sin salida se paga completa y queda en observaciones.</div>
+
+  <div class="sec">1. Resumen por contenedor</div>
+  <table>
+    <thead><tr><th>Contenedor</th><th>Inicio</th><th>Turno</th><th class="c">Duración</th><th class="c">Personas</th><th class="c">Completo</th><th class="c">Por horas</th><th class="r">Valor/persona</th><th class="r">Total</th></tr></thead>
+    <tbody>${contHtml || `<tr><td colspan="9" class="c" style="color:#999;padding:16px">No hubo procesos esta semana.</td></tr>`}</tbody>
+    ${contHtml ? `<tfoot>
+      <tr><td colspan="8">Total contenedores</td><td class="r">${fmtCOP(totalConts)}</td></tr>
+      <tr><td colspan="8">+ Horas extra de la semana</td><td class="r">${fmtCOP(totalExtra)}</td></tr>
+      <tr><td colspan="8">Total a pagar en la semana</td><td class="r">${fmtCOP(total)}</td></tr>
+    </tfoot>` : ""}
+  </table>
+
+  <div class="sec">2. Liquidación por persona</div>
+  <table>
+    <thead><tr><th>Persona</th><th>Contenedores, horas y pago</th><th class="c">Cont.</th><th class="c">Horas semana</th><th class="r">Contenedores</th><th class="r">Horas extra</th><th class="r">Ajustes</th><th class="r">Total</th><th class="c">Obs.</th></tr></thead>
+    <tbody>${filasHtml || `<tr><td colspan="9" class="c" style="color:#999;padding:16px">Sin personas.</td></tr>`}</tbody>
+  </table>
+  <div class="total"><span>Total a pagar</span><span>${fmtCOP(total)}</span></div>
+
+  ${obsHtml ? `<div class="sec">3. ⚠️ Observaciones para revisar</div>${obsHtml}` : ""}
+  ${pie()}
+</body></html>`;
+}

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "../supabase.js";
+import { VALOR_CONTENEDOR } from "../utils/pagoContenedores.js";
 
 const nombreUsuarioSesion = () => {
   try { return JSON.parse(localStorage.getItem("tp_session"))?.nombre || ""; } catch { return ""; }
@@ -132,13 +133,16 @@ export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContene
     const grupo = await grupoDeContenedor(contenedor, turno);
     if (!grupo) return { ok: false, msg: "No se pudo crear el grupo de trabajo" };
 
+    const ahora = new Date();
     const row = {
       id: Date.now(),
       contenedor_id: contenedorId,
       turno,
       grupo_trabajo_id: grupo.id,
-      fecha: new Date().toISOString().split("T")[0],
-      valor_base: valorBase || 180000,
+      // Fecha local (en Colombia, después de las 7 p. m. la fecha UTC ya es mañana).
+      fecha: `${ahora.getFullYear()}-${String(ahora.getMonth() + 1).padStart(2, "0")}-${String(ahora.getDate()).padStart(2, "0")}`,
+      abierta_en: ahora.toISOString(),
+      valor_base: valorBase || VALOR_CONTENEDOR,
       asignados: [],
       fotos: [],
       abierta_por: nombreUsuarioSesion(),
@@ -385,7 +389,7 @@ export function useAsistenciaQR({ procesos, grupos, guardarGrupo, guardarContene
       ? Array.from(new Set(eventos.filter(e => e.sesionId === sesionActiva.id && e.tipo === "entrada").map(e => e.empNum)))
       : Array.from(new Set([...(gDia?.miembros || []), ...(gNoche?.miembros || [])]));
 
-    const valorBase = (sesionActiva?.contenedorId === contenedorId) ? sesionActiva.valorBase : 180000;
+    const valorBase = (sesionActiva?.contenedorId === contenedorId) ? sesionActiva.valorBase : VALOR_CONTENEDOR;
     const ajustesContenedor = ajustes.filter(a => !a.empNum).reduce((s, a) => s + a.monto, 0);
     const n = miembros.length || 1;
     const ajusteGeneralPorPersona = ajustesContenedor / n;

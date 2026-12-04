@@ -189,7 +189,7 @@ export default function BiometricoPanel({ asisQR, procesos, empleados, rostros, 
     if (!n) return;
     if (!window.confirm(`¿Eliminar los ${n} movimiento(s) del ${fechaLarga(fechaVista)}?
 
-También se quita el "Presente" que el biométrico marcó solo ese día. Lo marcado a mano en Asistencia Manual no se toca. Esto no se puede deshacer.`)) return;
+También se quita el "Presente" que el biométrico marcó ese día. Esto no se puede deshacer.`)) return;
     setEliminando(true);
     const r = await bio.eliminarDia(fechaVista);
     setEliminando(false);
@@ -286,7 +286,7 @@ También se quita el "Presente" que el biométrico marcó solo ese día. Lo marc
     { n:1, t:"Abrir el proceso", hecho: !!sesion },
     { n:2, t:"Activar el reconocimiento", hecho: marcoAlguien },
     { n:3, t:"Revisar quién vino" },
-    { n:4, t:"Pagar y cerrar el proceso" },
+    { n:4, t:"Cerrar el proceso" },
     { n:5, t:"Cerrar el día" },
   ];
   const actual = !sesion ? 1 : !marcoAlguien ? 2 : 3;
