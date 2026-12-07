@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../supabase.js";
+import { marcaRepetida } from "./useAsistenciaQR.js";
+import { semanaAbierta } from "../utils/asistenciaControl.js";
 
 const inicioDelDia = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const fechaLocalISO = (d = new Date()) =>
@@ -62,7 +64,7 @@ export function useBiometrico({ asisQR }) {
     return () => { supabase.removeChannel(ch); };
   }, [cargar]);
 
-  const { sesionActiva, registrarEscaneo } = asisQR;
+  const { sesionActiva, registrarEscaneo, minutosEntreMarcas } = asisQR;
 
   const registrar = useCallback(async (num, via = "rostro") => {
     if (sesionActiva) {
@@ -76,10 +78,12 @@ export function useBiometrico({ asisQR }) {
     if (!emp.activo) return { ok: false, msg: `${emp.nombre} está inactivo` };
 
     const ahora = new Date();
-    const { data: ultimo, error: errUlt } = await supabase.from("asistencia_eventos").select("tipo")
+    const { data: ultimo, error: errUlt } = await supabase.from("asistencia_eventos").select("tipo,hora")
       .eq("emp_num", num).gte("hora", inicioRef.current)
       .order("hora", { ascending: false }).limit(1).maybeSingle();
     if (errUlt) return { ok: false, msg: errUlt.message };
+    const repetida = marcaRepetida(ultimo, emp.nombre, minutosEntreMarcas);
+    if (repetida) return repetida;
     const esPrimeraVez = !ultimo;
     const tipo = (esPrimeraVez || ultimo.tipo === "salida") ? "entrada" : "salida";
 
@@ -97,7 +101,7 @@ export function useBiometrico({ asisQR }) {
       }, { onConflict: "fecha,emp_nombre", ignoreDuplicates: true }); // no pisa lo que ya se marcó a mano
     }
     return { ok: true, nombre: emp.nombre, hora: ahora, tipo, yaEstaba: !esPrimeraVez };
-  }, [sesionActiva, registrarEscaneo, cargar]);
+  }, [sesionActiva, registrarEscaneo, cargar, minutosEntreMarcas]);
 
   // Cierra la jornada: desde ahora el Biométrico arranca un registro nuevo
   // (lista vacía, y el próximo escaneo de cada persona vuelve a ser entrada).
@@ -136,6 +140,8 @@ export function useBiometrico({ asisQR }) {
   // "Presente" que el escaneo marcó solo ese día. Lo marcado a mano en
   // Asistencia Manual no se toca (no tiene hora_registro).
   const eliminarDia = useCallback(async (fecha) => {
+    const abierta = await semanaAbierta(fecha + "T12:00:00");
+    if (!abierta.ok) return abierta;
     const [y, m, d] = fecha.split("-").map(Number);
     const desde = new Date(y, m - 1, d), hasta = new Date(y, m - 1, d + 1);
     const { error: errEv } = await supabase.from("asistencia_eventos").delete()

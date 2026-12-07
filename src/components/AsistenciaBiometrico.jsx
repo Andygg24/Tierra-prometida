@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { KioscoRostro } from "./AsistenciaRostro.jsx";
 import { useBiometrico } from "../hooks/useBiometrico.js";
+import { HORAS_ALERTA_PROCESO_ABIERTO, horasDesde } from "../utils/pagoContenedores.js";
 
 const card = { background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.1)", borderRadius:12, padding:14, marginBottom:12 };
 const btnSecundarioDia = { background:"rgba(132,94,247,0.15)", border:"1px solid rgba(132,94,247,0.5)", borderRadius:8, color:"#c4b5fd", padding:"9px 16px", fontSize:12, fontWeight:700, cursor:"pointer" };
@@ -189,7 +190,7 @@ export default function BiometricoPanel({ asisQR, procesos, empleados, rostros, 
     if (!n) return;
     if (!window.confirm(`¿Eliminar los ${n} movimiento(s) del ${fechaLarga(fechaVista)}?
 
-También se quita el "Presente" que el biométrico marcó solo ese día. Lo marcado a mano en Asistencia Manual no se toca. Esto no se puede deshacer.`)) return;
+También se quita el "Presente" que el biométrico marcó ese día. Esto no se puede deshacer.`)) return;
     setEliminando(true);
     const r = await bio.eliminarDia(fechaVista);
     setEliminando(false);
@@ -211,9 +212,10 @@ También se quita el "Presente" que el biométrico marcó solo ese día. Lo marc
   const onResultado = (r) => {
     playBeep?.();
     setFeedback(r.ok
-      ? { ok:true, nombre:r.nombre, tipo:r.tipo, hora:r.hora, msg: r.tipo === "entrada" ? "Entrada registrada" : "Salida registrada" }
+      ? { ok:true, nombre:r.nombre, tipo:r.tipo, hora:r.hora }
+      : r.repetida ? { ok:false, repetida:true, nombre:r.nombre, tipo:r.tipo, msg:r.msg }
       : { ok:false, msg:r.msg });
-    setTimeout(() => setFeedback(null), 3000);
+    setTimeout(() => setFeedback(null), r.repetida ? 5000 : 3500);
   };
 
   const nombreArchivo = (ext = "html") => `Biometrico_${fechaVista || bio.inicioJornada.slice(0, 10)}.${ext}`;
@@ -281,12 +283,13 @@ También se quita el "Presente" que el biométrico marcó solo ese día. Lo marc
   const recientes = [...eventosVista].sort((a, b) => new Date(b.hora) - new Date(a.hora));
 
   const camaraPrendida = estadoCam !== "apagada";
+  const horasAbierto = sesion?.abiertaEn ? horasDesde(sesion.abiertaEn) : 0;
   const marcoAlguien = sesion ? asisQR.eventos.length > 0 : false;
   const pasos = [
     { n:1, t:"Abrir el proceso", hecho: !!sesion },
     { n:2, t:"Activar el reconocimiento", hecho: marcoAlguien },
     { n:3, t:"Revisar quién vino" },
-    { n:4, t:"Pagar y cerrar el proceso" },
+    { n:4, t:"Cerrar el proceso" },
     { n:5, t:"Cerrar el día" },
   ];
   const actual = !sesion ? 1 : !marcoAlguien ? 2 : 3;
@@ -313,6 +316,12 @@ También se quita el "Presente" que el biométrico marcó solo ese día. Lo marc
         </div>
       )}
 
+      {!camaraPrendida && horasAbierto > HORAS_ALERTA_PROCESO_ABIERTO && (
+        <div style={{ ...card, background:"rgba(239,68,68,0.12)", border:"1px solid rgba(239,68,68,0.5)", color:"#fca5a5", fontSize:12, fontWeight:700 }}>
+          ⏰ El proceso de {contSesion?.numContenedor || "este contenedor"} lleva {Math.floor(horasAbierto)} horas abierto. ¿Se olvidó cerrarlo? Si ya terminó, ciérralo en el paso 4 (y corrige las salidas que falten).
+        </div>
+      )}
+
       {!camaraPrendida && gestion?.("inicio")}
 
       <div style={{ ...card, textAlign:"center" }}>
@@ -326,11 +335,22 @@ También se quita el "Presente" que el biométrico marcó solo ese día. Lo marc
         <KioscoRostro empleados={empleados} rostros={rostros} registrarEscaneo={bio.registrar} onResultado={onResultado} onEstadoCamara={setEstadoCam} />
 
         {feedback && (() => {
-          const color = !feedback.ok ? "#FF6B6B" : feedback.tipo === "salida" ? "#a5b4fc" : "#00C9A7";
+          // Grande y con color propio: el trabajador ve de lejos si marcó ENTRADA o SALIDA.
+          if (feedback.ok) {
+            const entrada = feedback.tipo === "entrada";
+            const color = entrada ? "#00C9A7" : "#F59E0B";
+            return (
+              <div style={{ marginTop:16, padding:"20px 14px", borderRadius:16, background:`${color}26`, border:`3px solid ${color}`, color }}>
+                <div style={{ fontSize:44, fontWeight:900, letterSpacing:3, lineHeight:1.05 }}>{entrada ? "⬇ ENTRADA" : "⬆ SALIDA"}</div>
+                <div style={{ fontSize:22, fontWeight:800, color:"white", marginTop:8 }}>{feedback.nombre}</div>
+                <div style={{ fontSize:16, fontWeight:700, marginTop:2 }}>{horaFmt(new Date(feedback.hora).toISOString())}</div>
+              </div>
+            );
+          }
+          const color = feedback.repetida ? "#a5b4fc" : "#FF6B6B";
           return (
-            <div style={{ marginTop:16, padding:"18px 14px", borderRadius:14, fontSize:18, fontWeight:800, background:`${color}22`, border:`1px solid ${color}66`, color }}>
-              {feedback.ok ? `${feedback.tipo === "salida" ? "🚪" : "✅"} ${feedback.nombre}` : `❌ ${feedback.msg}`}
-              {feedback.ok && <div style={{ fontSize:12, fontWeight:600, marginTop:4, opacity:0.85 }}>{feedback.msg} · {horaFmt(new Date(feedback.hora).toISOString())}</div>}
+            <div style={{ marginTop:16, padding:"18px 14px", borderRadius:14, fontSize:18, fontWeight:800, background:`${color}22`, border:`2px solid ${color}88`, color }}>
+              {feedback.repetida ? "✋ " : "❌ "}{feedback.msg}
             </div>
           );
         })()}
