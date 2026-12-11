@@ -12,6 +12,7 @@ import { useContenedores } from "../hooks/useContenedores.js";
 import { registrarActividad } from "../hooks/useActividad.js";
 import { fechaLocalISO } from "../utils/dates.js";
 import { PREDIOS } from "../reportes/informesProceso.js";
+import { generarExcelInspeccionVehiculos, generarInformeInspeccionVehiculosHtml, TIPOS_CARGA, CONCEPTOS_INGRESO } from "../reportes/formatoInspeccionVehiculos.js";
 
 // Logo de Tierra Prometida embebido como base64 — así los informes HTML
 // descargados muestran el logo aunque se abran después, sin servidor.
@@ -183,12 +184,24 @@ function textoQrEstiba(recepcionId, numeroEstiba) {
   return `${QR_ESTIBA_PREFIX}|${recepcionId}|${numeroEstiba}`;
 }
 
+// Inspección del vehículo entrante (formato TP-DOP-REG-013). C = cumple,
+// NC = no cumple.
+function inspeccionVacia() {
+  return { inspTipoCarga: "Fruta", inspHigiene: "", inspPiso: "", inspPlagas: "", inspConcepto: "", inspInspector: "" };
+}
+const CHECKS_INSPECCION = [
+  ["inspHigiene", "Higiene / Olores"],
+  ["inspPiso",    "Piso / Paredes"],
+  ["inspPlagas",  "Ausencia de plagas"],
+];
+
 function formVacio() {
   const hoy = fechaLocalISO();
   return {
     remision: "", fecha: hoy, tipo: "entrada",
     placa: "", conductor: "", cedulaConductor: "", origen: "", proveedor: "", lote: "", supervisor: "",
     horaInicio: "", horaFin: "", observaciones: "",
+    ...inspeccionVacia(),
     fotosComparacionProveedor: [], // fotos del cuaderno del proveedor, para cruzar datos
     estibas: [nuevaEstiba(1)],
   };
@@ -842,6 +855,19 @@ export default function RecepcionesTab({ mob }) {
 
   const setCampo = (campo, valor) => setForm(f => ({ ...f, [campo]: valor }));
 
+  // Campos de la inspección del vehículo. Al marcar Cumple/No cumple se
+  // sugiere el concepto: cualquier "No cumple" → Rechazado; los tres en
+  // "Cumple" y sin concepto aún → Aprobado. Se puede cambiar a mano después.
+  const setInsp = (campo, valor) => setForm(f => {
+    const n = { ...f, [campo]: valor };
+    if (CHECKS_INSPECCION.some(([k]) => k === campo)) {
+      const vals = CHECKS_INSPECCION.map(([k]) => n[k]);
+      if (vals.includes("NC")) n.inspConcepto = "Rechazado";
+      else if (vals.every(v => v === "C") && !f.inspConcepto) n.inspConcepto = "Aprobado";
+    }
+    return n;
+  });
+
   const setEstiba = (idx, campo, valor) => {
     setForm(f => ({
       ...f,
@@ -1020,6 +1046,8 @@ export default function RecepcionesTab({ mob }) {
       placa: src.placa, conductor: src.conductor, cedulaConductor: src.cedulaConductor || "", origen: src.origen || "",
       proveedor: src.proveedor, lote: src.lote || "", supervisor: src.supervisor,
       horaInicio: src.horaInicio, horaFin: src.horaFin, observaciones: src.observaciones || "",
+      inspTipoCarga: src.inspTipoCarga || "", inspHigiene: src.inspHigiene || "", inspPiso: src.inspPiso || "",
+      inspPlagas: src.inspPlagas || "", inspConcepto: src.inspConcepto || "", inspInspector: src.inspInspector || "",
       fotosComparacionProveedor: src.fotosComparacionProveedor || [],
       estibas: src.estibas.length
         ? src.estibas.map(e => ({
@@ -1059,6 +1087,41 @@ export default function RecepcionesTab({ mob }) {
     const sufijo = filtroDesde || filtroHasta ? `${filtroDesde || "inicio"}_a_${filtroHasta || "hoy"}` : `ultimas_${recepcionesFiltradas.length}`;
     const nombreTipo = tipoTab === "salida" ? "Salidas" : "Entradas";
     setPreview(prev => { if (prev) URL.revokeObjectURL(prev.url); return { url, filename: `Informe_General_${nombreTipo}_${sufijo}.html` }; });
+  };
+
+  // Formato oficial TP-DOP-REG-013 en Excel con las entradas del filtro
+  // actual (rango de fechas, o las últimas N), todas en una sola hoja.
+  const [generandoFormatoInsp, setGenerandoFormatoInsp] = useState(false);
+  const descargarFormatoInspeccion = async () => {
+    setGenerandoFormatoInsp(true);
+    try {
+      const blob = await generarExcelInspeccionVehiculos(recepcionesFiltradas);
+      const fechas = recepcionesFiltradas.map(r => r.fecha).filter(Boolean).sort();
+      const sufijo = `${filtroDesde || fechas[0] || ""}_a_${filtroHasta || fechas[fechas.length - 1] || ""}`;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `TP-DOP-REG-013_Inspeccion_Vehiculos_${sufijo}.xlsx`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (err) {
+      alert(`No se pudo generar el formato.
+
+${err?.message || err}`);
+    } finally {
+      setGenerandoFormatoInsp(false);
+    }
+  };
+
+  // El mismo formato para solo verlo: vista previa imprimible (→ PDF).
+  const verFormatoInspeccion = async () => {
+    const html = await generarInformeInspeccionVehiculosHtml(recepcionesFiltradas, { desde: filtroDesde, hasta: filtroHasta });
+    const url  = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const fechas = recepcionesFiltradas.map(r => r.fecha).filter(Boolean).sort();
+    const sufijo = `${filtroDesde || fechas[0] || ""}_a_${filtroHasta || fechas[fechas.length - 1] || ""}`;
+    setPreview(prev => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return { url, filename: `TP-DOP-REG-013_Inspeccion_Vehiculos_${sufijo}.html`, titulo: "Inspección de Vehículos Entrantes — TP-DOP-REG-013" };
+    });
   };
 
   // Solo disponible reabriendo (Editar) una recepción ya guardada — el QR
@@ -1189,7 +1252,14 @@ export default function RecepcionesTab({ mob }) {
     }
     setGuardando(true);
     const estibasCalc = form.estibas.map(e => ({ ...e, descuentoEstiba: descuentoEstiba(e), pesoNeto: pesoNetoEstiba(e) }));
-    const formGuardado = { ...form, estibas: estibasCalc, total: totalNeto };
+    let formGuardado = { ...form, estibas: estibasCalc, total: totalNeto };
+    if (form.tipo !== "entrada") {
+      // La inspección es solo para vehículos que entran.
+      formGuardado = { ...formGuardado, ...inspeccionVacia(), inspTipoCarga: "" };
+    } else if (!form.inspInspector && (form.inspHigiene || form.inspPiso || form.inspPlagas || form.inspConcepto)) {
+      // Firma del inspector: si no se escribió, quien recibió (Supervisor).
+      formGuardado.inspInspector = (form.supervisor || "").trim();
+    }
     const ok = await guardarRecepcion(formGuardado, editId);
     setGuardando(false);
     if (ok) {
@@ -1860,6 +1930,61 @@ export default function RecepcionesTab({ mob }) {
           />
         </div>
 
+        {/* ── Inspección del vehículo entrante (formato TP-DOP-REG-013) ── */}
+        {form.tipo === "entrada" && (
+          <div style={{ marginBottom:14, background:"rgba(132,94,247,0.05)", border:"1px solid rgba(132,94,247,0.18)", borderRadius:10, padding:"10px 12px" }}>
+            <div style={{ fontSize:11, fontWeight:700, color:"rgba(255,255,255,0.6)", marginBottom:4 }}>
+              🚚 Inspección del vehículo
+            </div>
+            <div style={{ fontSize:10, color:"rgba(255,255,255,0.4)", marginBottom:10 }}>
+              Formato TP-DOP-REG-013 · Registro de Inspección de Vehículos Entrantes.
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns: m && !isLandscape ? "1fr" : "repeat(3, minmax(0,1fr))", gap:10, marginBottom:10 }}>
+              {CHECKS_INSPECCION.map(([campo, etiqueta]) => (
+                <div key={campo} style={campoBox}>
+                  <div style={lbl}>{etiqueta}</div>
+                  <div style={{ display:"flex", gap:6 }}>
+                    {[["C", "✓ Cumple", "#00C9A7"], ["NC", "✕ No cumple", "#FF6B6B"]].map(([v, txt, color]) => {
+                      const activo = form[campo] === v;
+                      return (
+                        <button key={v} type="button" onClick={() => setInsp(campo, activo ? "" : v)}
+                          style={{ flex:1, minHeight: inp.minHeight, borderRadius:8, cursor:"pointer", fontFamily:"inherit",
+                            fontSize: m ? 13 : 11, fontWeight:700,
+                            background: activo ? `${color}26` : "rgba(255,255,255,0.04)",
+                            border: `1px solid ${activo ? `${color}99` : "rgba(255,255,255,0.12)"}`,
+                            color: activo ? color : "rgba(255,255,255,0.5)" }}>
+                          {txt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns: camposCols, gap:10 }}>
+              <div style={campoBox}>
+                <div style={lbl}>Tipo de carga</div>
+                <CustomSelect value={form.inspTipoCarga} onChange={e=>setInsp("inspTipoCarga", e.target.value)} style={inp}>
+                  <option value="">—</option>
+                  {TIPOS_CARGA.map(t => <option key={t} value={t}>{t}</option>)}
+                </CustomSelect>
+              </div>
+              <div style={campoBox}>
+                <div style={lbl}>Concepto de ingreso</div>
+                <CustomSelect value={form.inspConcepto} onChange={e=>setInsp("inspConcepto", e.target.value)} style={inp}>
+                  <option value="">—</option>
+                  {CONCEPTOS_INGRESO.map(t => <option key={t} value={t}>{t}</option>)}
+                </CustomSelect>
+              </div>
+              <div style={campoBox}>
+                <div style={lbl}>Inspector</div>
+                <input style={inp} value={form.inspInspector} onChange={e=>setInsp("inspInspector", e.target.value)}
+                  placeholder={form.supervisor ? `${form.supervisor} (supervisor)` : "Quién inspeccionó"} />
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ── Comparar con proveedor: foto(s) del cuaderno físico del proveedor ── */}
         <div style={{ marginBottom:14, background:"rgba(99,102,241,0.05)", border:"1px solid rgba(99,102,241,0.15)", borderRadius:10, padding:"10px 12px" }}>
           <div style={{ fontSize:11, fontWeight:700, color:"rgba(255,255,255,0.6)", marginBottom:8 }}>
@@ -2191,6 +2316,20 @@ export default function RecepcionesTab({ mob }) {
           <button onClick={verInformeGeneral} disabled={recepcionesFiltradas.length===0} style={{ marginLeft: m ? 0 : "auto", background:"rgba(0,201,167,0.12)", border:"1px solid rgba(0,201,167,0.35)", borderRadius:8, color: recepcionesFiltradas.length===0 ? "rgba(0,201,167,0.4)" : "#00C9A7", padding:"0 16px", fontSize:12, fontWeight:700, cursor: recepcionesFiltradas.length===0 ? "default" : "pointer", height: isLandscape?36:(m?44:32), display:"flex", alignItems:"center", justifyContent:"center" }}>
             📄 Informe general de {tipoTab === "salida" ? "Salidas" : "Entradas"} ({recepcionesFiltradas.length})
           </button>
+          {tipoTab === "entrada" && (
+            <button onClick={descargarFormatoInspeccion} disabled={recepcionesFiltradas.length===0 || generandoFormatoInsp}
+              title="Formato TP-DOP-REG-013 en Excel con las entradas del rango elegido"
+              style={{ background:"rgba(132,94,247,0.12)", border:"1px solid rgba(132,94,247,0.35)", borderRadius:8, color: recepcionesFiltradas.length===0 ? "rgba(132,94,247,0.4)" : "#A78BFA", padding:"0 16px", fontSize:12, fontWeight:700, cursor: recepcionesFiltradas.length===0 || generandoFormatoInsp ? "default" : "pointer", height: isLandscape?36:(m?44:32), display:"flex", alignItems:"center", justifyContent:"center" }}>
+              {generandoFormatoInsp ? "Generando…" : `🚚 Inspección de vehículos (Excel)`}
+            </button>
+          )}
+          {tipoTab === "entrada" && (
+            <button onClick={verFormatoInspeccion} disabled={recepcionesFiltradas.length===0}
+              title="Ver el formato TP-DOP-REG-013 (se puede imprimir o guardar como PDF)"
+              style={{ background:"rgba(132,94,247,0.12)", border:"1px solid rgba(132,94,247,0.35)", borderRadius:8, color: recepcionesFiltradas.length===0 ? "rgba(132,94,247,0.4)" : "#A78BFA", padding:"0 16px", fontSize:12, fontWeight:700, cursor: recepcionesFiltradas.length===0 ? "default" : "pointer", height: isLandscape?36:(m?44:32), display:"flex", alignItems:"center", justifyContent:"center" }}>
+              👁 Inspección de vehículos (PDF)
+            </button>
+          )}
         </div>
 
         {errorCarga && (
