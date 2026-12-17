@@ -37,6 +37,7 @@ import CustomSelect from "./components/CustomSelect.jsx";
 import SearchableSelect from "./components/SearchableSelect.jsx";
 import LimonLoader from "./components/LimonLoader.jsx";
 import JarvisChat from "./components/JarvisChat.jsx";
+import { puedeSalir } from "./utils/guardiaSalida.js";
 
 // ─── CONTEXTO RESPONSIVE ─────────────────────────────────────
 const MobCtx   = createContext(false);
@@ -2839,7 +2840,7 @@ function ContenedoresDemo({ logisticaBookings = [] }) {
       {/* Tabs */}
       <div style={{display:"flex",gap:4,marginBottom:14,borderBottom:"1px solid rgba(255,255,255,0.10)",paddingBottom:10,overflowX:"auto",flexWrap:"nowrap",scrollbarWidth:"none"}}>
         {TAB_CONT.map((t,i)=>(
-          <button key={i} onClick={()=>setTabCont(i)}
+          <button key={i} onClick={()=>{ if (puedeSalir()) setTabCont(i); }}
             style={{background:tabCont===i?"rgba(99,102,241,0.2)":"transparent",border:tabCont===i?"1px solid rgba(99,102,241,0.5)":"1px solid transparent",borderRadius:8,padding:"6px 12px",fontSize:11,color:tabCont===i?"#a5b4fc":"rgba(255,255,255,0.4)",cursor:"pointer",fontWeight:tabCont===i?700:400,whiteSpace:"nowrap",flexShrink:0}}>
             {t}
           </button>
@@ -7806,7 +7807,7 @@ export default function App() {
   // Respeta los mismos permisos que el sidebar — evita saltarse módulos bloqueados.
   const navigateToModule = (moduleId) => {
     const idx = MODULES.findIndex(m => m.id === moduleId);
-    if (idx >= 0 && tieneAcceso(MODULES[idx])) setActiveModule(idx);
+    if (idx >= 0 && tieneAcceso(MODULES[idx]) && puedeSalir()) setActiveModule(idx);
   };
 
   const mod = MODULES[activeModule];
@@ -8240,7 +8241,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="tp-hdr-avatar" style={{ width:32, height:32, borderRadius:9, background:`linear-gradient(135deg,#845EF7,${colorPrincipal})`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:11, fontWeight:700, color:"white", flexShrink:0 }}>{usuario.avatar}</div>
-                <button onClick={logout} className="tp-hdr-exit" style={{ background:"rgba(255,107,107,0.1)", border:"1px solid rgba(255,107,107,0.25)", borderRadius:8, padding:"5px 10px", fontSize:11, color:"#FF6B6B", cursor:"pointer", fontWeight:600, whiteSpace:"nowrap" }}>Salir</button>
+                <button onClick={() => { if (puedeSalir()) logout(); }} className="tp-hdr-exit" style={{ background:"rgba(255,107,107,0.1)", border:"1px solid rgba(255,107,107,0.25)", borderRadius:8, padding:"5px 10px", fontSize:11, color:"#FF6B6B", cursor:"pointer", fontWeight:600, whiteSpace:"nowrap" }}>Salir</button>
               </div>
             </div>
           </div>
@@ -8257,7 +8258,7 @@ export default function App() {
             <button
               key={i}
               className="tp-mob-card"
-              onClick={() => { if (acceso) setActiveModule(i); }}
+              onClick={() => { if (acceso && puedeSalir()) setActiveModule(i); }}
               style={{
                 background: !acceso ? "rgba(255,255,255,0.02)" : isActive
                   ? `linear-gradient(145deg, ${m.color}35 0%, ${m.color}18 100%)`
@@ -8346,7 +8347,7 @@ export default function App() {
                   "--card-c2": m.color + "66",
                 }}
                 onMouseEnter={() => setHoveredCard(i)}
-                onClick={e => { if (acceso) { setActiveModule(i); triggerRipple(i, e); } }}
+                onClick={e => { if (acceso && puedeSalir()) { setActiveModule(i); triggerRipple(i, e); } }}
               >
                 {/* Animated gradient border ring (active only) */}
                 {isActive && acceso && <div className="tp-card-active-wrap" />}

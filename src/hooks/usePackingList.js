@@ -3,12 +3,17 @@ import { supabase } from "../supabase.js";
 
 export function usePackingList() {
   const [ultimaActualizacion, setUltimaActualizacion] = useState(null);
+  // Qué packing list cambió por última vez (de quien sea) — la pantalla del
+  // Packing List lo usa para refrescarse cuando otra persona guarda el mismo
+  // contenedor, en vez de quedarse con lo que cargó al abrir.
+  const [ultimoCambio, setUltimoCambio] = useState(null); // { contenedorId, en }
 
   // Real-time: notifica cuando alguien guarda un packing list
   useEffect(() => {
     const ch = supabase.channel(`packing-lists-changes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "packing_lists" }, ({ new: row }) => {
+      .on("postgres_changes", { event: "*", schema: "public", table: "packing_lists" }, ({ new: row, old }) => {
         setUltimaActualizacion(row?.updated_at || new Date().toISOString());
+        setUltimoCambio({ contenedorId: row?.contenedor_id ?? old?.contenedor_id ?? null, en: Date.now() });
       })
       .subscribe();
     return () => { supabase.removeChannel(ch); };
@@ -125,5 +130,5 @@ export function usePackingList() {
     return { data: { ...data, numContenedor: cont?.num_contenedor || "" }, error: null };
   }, []);
 
-  return { cargarPorContenedor, cargarTodos, cargarPalletsPorContenedores, guardar, cargarPorIdConContenedor, actualizarPallets, actualizarFase, cargarUltimoAutorizado, ultimaActualizacion };
+  return { cargarPorContenedor, cargarTodos, cargarPalletsPorContenedores, guardar, cargarPorIdConContenedor, actualizarPallets, actualizarFase, cargarUltimoAutorizado, ultimaActualizacion, ultimoCambio };
 }
