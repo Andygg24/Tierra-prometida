@@ -7,6 +7,7 @@ import { usePackingList } from "../hooks/usePackingList.js";
 import { useConfiguracion } from "../hooks/useConfiguracion.js";
 import { useRecepciones } from "../hooks/useRecepciones.js";
 import { registrarActividad } from "../hooks/useActividad.js";
+import { setGuardiaSalida, puedeSalir } from "../utils/guardiaSalida.js";
 import {
   generarInformePlantaHtml, generarInformeCargueHtml,
   CALIBRES, COL_CAL, PREDIOS, CHECKLIST_CALIDAD_CARGUE, CHEQUEO_TOTAL_ITEMS, INSPECCION_CAMION,
@@ -30,6 +31,46 @@ function pick(obj, keys) {
   const out = {};
   keys.forEach(k => { if (obj[k] !== undefined) out[k] = obj[k]; });
   return out;
+}
+
+// Qué guarda cada paso: columnas propias de packing_lists + su parte de
+// admin_data. Se usa para detectar si otra persona guardó ese mismo paso
+// mientras esta pantalla estaba abierta, y para saber si hay cambios sin guardar.
+// `guarda` = llaves de admin_data que escribe el paso; `adminKeys` = las que
+// se vigilan para conflictos/cambios sin guardar (fechaCargue está en Paso 2
+// y Paso 3: se vigila solo en Paso 2 para no marcar ambos a la vez).
+const PASOS_PL = {
+  1: { nombre: "Paso 1 (Planta)",     cols: ["pallets", "total_cajas"], guarda: PASO1_ADMIN_KEYS, adminKeys: PASO1_ADMIN_KEYS },
+  2: { nombre: "Paso 2 (Cargue)",     cols: ["layout_camion"],          guarda: PASO2_ADMIN_KEYS, adminKeys: PASO2_ADMIN_KEYS },
+  3: { nombre: "Paso 3 (Contenedor)", cols: ["layout_cont"],            guarda: PASO3_ADMIN_KEYS, adminKeys: PASO3_ADMIN_KEYS.filter(k => !PASO2_ADMIN_KEYS.includes(k)) },
+};
+
+// Comparación por contenido. Supabase (jsonb) puede devolver las llaves de un
+// objeto en otro orden que el guardado, así que se ordenan antes de comparar.
+function estable(v) {
+  if (Array.isArray(v)) return v.map(estable);
+  if (v && typeof v === "object") {
+    const out = {};
+    Object.keys(v).sort().forEach(k => { if (v[k] !== undefined) out[k] = estable(v[k]); });
+    return out;
+  }
+  return v ?? null;
+}
+const igual = (a, b) => JSON.stringify(estable(a)) === JSON.stringify(estable(b));
+
+// Layout vacío guardado = sin pallets ubicados → se trata igual que initLayout().
+const layoutONuevo = (l) => (l?.left?.length ? l : initLayout());
+const contarUbicados = (l) => [...(l?.left || []), ...(l?.right || [])].filter(x => x !== null && x !== undefined).length;
+
+// Valores de un paso tal como están en un registro de la base (o {} si no existía).
+function pasoDesdeRegistro(reg, n) {
+  const r = reg || {};
+  const v = {};
+  PASOS_PL[n].cols.forEach(c => { v[c] = r[c]; });
+  v.admin = pick(r.admin_data || {}, PASOS_PL[n].adminKeys);
+  if (n === 2) v.layout_camion = layoutONuevo(r.layout_camion);
+  if (n === 3) v.layout_cont   = layoutONuevo(r.layout_cont);
+  return v;
 }
 
 function initPallets(total) {
@@ -306,7 +347,7 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
   const m = mob || isMobLocal;
 
   const hoy = new Date().toISOString().split("T")[0];
-  const { cargarPorContenedor, guardar, actualizarFase } = usePackingList();
+  const { cargarPorContenedor, guardar, actualizarFase, ultimoCambio } = usePackingList();
   const { config: cfgSeguridad } = useConfiguracion();
   // Lotes reales creados en Recepciones (por remisión) — Fase 1 elige entre
   // estos, no se inventan a mano, para que "cajas por lote" sea confiable.
@@ -396,6 +437,25 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
   const [guardando,  setGuardando]  = useState(false);
   const [guardadoOk, setGuardadoOk] = useState(false);
   const [cargando,   setCargando]   = useState(true);
+  // Si la carga inicial falla no se muestra el formulario (se vería en blanco
+  // y al guardar pisaría lo que sí hay en la base): se muestra el error y un
+  // botón para reintentar.
+  const [cargaError, setCargaError] = useState("");
+  const [intentoCarga, setIntentoCarga] = useState(0);
+  // Último guardado que falló — el indicador lo muestra hasta que uno funcione.
+  const [errorGuardado, setErrorGuardado] = useState("");
+  // Aviso de que otra persona guardó este contenedor mientras esta pantalla
+  // estaba abierta.
+  const [avisoRemoto, setAvisoRemoto] = useState("");
+  // Lo último que esta pantalla sabe que hay en la base, por paso
+  // ({1,2,3} con los valores de pasoDesdeRegistro). null = aún no cargado.
+  const baseRef = useRef(null);
+  // Cómo quedó la pantalla, por paso, tras la última carga o guardado — para
+  // saber si hay cambios sin guardar.
+  const snapRef = useRef(null);
+  const pasosASnapRef = useRef([]);
+  const [snapTick, setSnapTick] = useState(0);
+  const guardandoRef = useRef(false);
   // Espejo síncrono de plId — setPlId() no se refleja de inmediato en este
   // closure tras un await (React agrupa el re-render), y la tirilla necesita
   // el id recién guardado apenas termina guardarPaso1(), no en el próximo render.
@@ -517,10 +577,67 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
     checklistCalidad: { ...(a.checklistCalidad || {}), [key]: a.checklistCalidad?.[key] === val ? null : val },
   }));
 
+  // ── Valores de cada paso tal como están en pantalla ──────────
+  const localDePaso = (n) => {
+    const admin_ = pick(admin, PASOS_PL[n].adminKeys);
+    if (n === 1) return { pallets, total_cajas: totalCajas, admin: admin_ };
+    if (n === 2) return { layout_camion: layoutCamion, admin: admin_ };
+    return { layout_cont: layout, admin: admin_ };
+  };
+
+  // "Foto" de la pantalla tras una carga: los setState de la carga se
+  // aplican juntos en el render siguiente, y este efecto corre ya con ellos.
+  useEffect(() => {
+    const pasos = pasosASnapRef.current;
+    if (!pasos.length) return;
+    pasosASnapRef.current = [];
+    const snap = { ...(snapRef.current || {}) };
+    pasos.forEach(n => { snap[n] = localDePaso(n); });
+    snapRef.current = snap;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapTick]);
+  const marcarSnap = (pasos) => {
+    pasosASnapRef.current = [...new Set([...pasosASnapRef.current, ...pasos])];
+    setSnapTick(t => t + 1);
+  };
+
+  // Pasos con cambios en pantalla que todavía no se han guardado.
+  const pasosConCambios = () => {
+    if (!snapRef.current) return [];
+    return [1, 2, 3].filter(n => snapRef.current[n] && !igual(localDePaso(n), snapRef.current[n]));
+  };
+
+  // Pone en pantalla lo que hay en la base para los pasos indicados.
+  const aplicarPasos = (reg, pasos) => {
+    const r = reg || {};
+    if (pasos.includes(1)) {
+      const total = r.total_cajas || 1400;
+      setTotalCajas(total);
+      setCajasInput(r.cajas_input || String(total));
+      setPallets(r.pallets?.length ? r.pallets : initPallets(total));
+    }
+    if (pasos.includes(2)) setLayoutCamion(layoutONuevo(r.layout_camion));
+    if (pasos.includes(3)) setLayout(layoutONuevo(r.layout_cont));
+    const desdeBase = pick(r.admin_data || {}, pasos.flatMap(n => PASOS_PL[n].guarda));
+    setAdmin(prev => ({ ...prev, ...desdeBase }));
+    marcarSnap(pasos);
+  };
+
   // ── Cargar PL existente al montar ────────────────────────────
+  // Si la lectura falla NO se sigue con el formulario en blanco: se muestra
+  // el error con "Reintentar" (ver render), y guardar queda bloqueado.
   useEffect(() => {
     if (!contenedor?.id) { setCargando(false); return; }
-    cargarPorContenedor(contenedor.id).then(({ data }) => {
+    let vigente = true;
+    setCargando(true);
+    setCargaError("");
+    cargarPorContenedor(contenedor.id).then(({ data, error }) => {
+      if (!vigente) return;
+      if (error) {
+        setCargaError(error.message || "Error de conexión");
+        setCargando(false);
+        return;
+      }
       if (data) {
         setPlId(data.id);
         plIdRef.current = data.id;
@@ -536,70 +653,177 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
           // ese caso no debe pisar el valor real que ya está en el contenedor.
           setAdmin(prev => ({ ...prev, ...data.admin_data, vessel: data.admin_data.vessel || contenedor.vessel || prev.vessel }));
       }
+      baseRef.current = { 1: pasoDesdeRegistro(data, 1), 2: pasoDesdeRegistro(data, 2), 3: pasoDesdeRegistro(data, 3) };
+      marcarSnap([1, 2, 3]);
+      setCargando(false);
+    }).catch(e => {
+      if (!vigente) return;
+      setCargaError(e?.message || "Error de conexión");
       setCargando(false);
     });
+    return () => { vigente = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contenedor?.id]);
+  }, [contenedor?.id, intentoCarga]);
+
+  // ── Otra persona guardó este mismo contenedor ────────────────
+  // Los pasos que aquí no tienen cambios sin guardar se actualizan solos con
+  // lo nuevo. Los que sí tienen cambios se dejan como están, con un aviso: al
+  // guardar, guardarParcial pregunta qué versión dejar.
+  useEffect(() => {
+    if (!ultimoCambio || ultimoCambio.contenedorId !== contenedor?.id) return;
+    if (!baseRef.current || guardandoRef.current) return;
+    let vigente = true;
+    cargarPorContenedor(contenedor.id).then(({ data: fresh, error }) => {
+      if (!vigente || error || !fresh || !baseRef.current || guardandoRef.current) return;
+      if (!plIdRef.current) { setPlId(fresh.id); plIdRef.current = fresh.id; }
+      const sucios = pasosConCambios();
+      const aplicar = [], conflicto = [];
+      [1, 2, 3].forEach(n => {
+        const enBase = pasoDesdeRegistro(fresh, n);
+        if (igual(enBase, baseRef.current[n])) return; // nada nuevo en este paso
+        if (sucios.includes(n) && !igual(localDePaso(n), enBase)) conflicto.push(n);
+        else aplicar.push(n);
+      });
+      if (aplicar.length) {
+        const base = { ...baseRef.current };
+        aplicar.forEach(n => { base[n] = pasoDesdeRegistro(fresh, n); });
+        baseRef.current = base;
+        aplicarPasos(fresh, aplicar);
+      }
+      const nombres = (ps) => ps.map(n => PASOS_PL[n].nombre).join(", ");
+      if (conflicto.length) {
+        setAvisoRemoto(`Otra persona acaba de guardar el ${nombres(conflicto)} de este contenedor, y tú tienes cambios sin guardar ahí. Cuando le des Guardar te vamos a preguntar qué versión dejar.`);
+      } else if (aplicar.length) {
+        setAvisoRemoto(`Otra persona acaba de guardar cambios en este contenedor (${nombres(aplicar)}). Ya se cargaron en tu pantalla.`);
+      }
+    });
+    return () => { vigente = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ultimoCambio]);
+
+  // ── Aviso al salir con cambios sin guardar ───────────────────
+  const pasosConCambiosRef = useRef(pasosConCambios);
+  useEffect(() => { pasosConCambiosRef.current = pasosConCambios; });
+  useEffect(() => {
+    const mensaje = () => {
+      const p = pasosConCambiosRef.current();
+      return p.length
+        ? `Tienes cambios SIN GUARDAR en el Packing List: ${p.map(n => PASOS_PL[n].nombre).join(", ")}.\n\n¿Salir de todas formas? Esos cambios se perderán.`
+        : null;
+    };
+    setGuardiaSalida(mensaje);
+    const alCerrarPagina = (e) => { if (mensaje()) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", alCerrarPagina);
+    return () => { setGuardiaSalida(null); window.removeEventListener("beforeunload", alCerrarPagina); };
+  }, []);
 
   // ── Guardar progreso por paso ──────────────────────────────────
   // Cada paso sube SOLO sus propios campos (pallets en Paso 1, layout_camion
-  // en Paso 2, layout_cont en Paso 3), y el fragmento de admin_data que le
-  // corresponde — leyendo primero el registro más reciente para no pisar
-  // lo que otra persona ya haya guardado en un paso distinto mientras
-  // trabajaban al mismo tiempo. La fase nunca retrocede: si alguien ya
-  // avanzó más lejos, guardar un paso anterior no lo hace retroceder.
+  // en Paso 2, layout_cont en Paso 3) y su parte de admin_data, leyendo antes
+  // el registro más reciente para no pisar los otros pasos. La fase nunca
+  // retrocede: si alguien ya avanzó más lejos, guardar un paso anterior no lo
+  // hace retroceder.
+  //
+  // Si otra persona guardó ESTE MISMO paso después de que esta pantalla lo
+  // cargó (p.ej. una pestaña que quedó abierta desde ayer), no se reemplaza
+  // sin preguntar: se muestra qué hay en cada lado y por defecto se carga lo
+  // más reciente.
+  //
+  // Devuelve true (guardó), false (falló, ya avisado) o "cancelado" (había
+  // algo más nuevo y se cargó en vez de guardar).
   const [infoActualizada, setInfoActualizada] = useState(false);
 
-  const guardarParcial = async ({ faseFinal, adminKeys, extra, paso }) => {
-    if (!contenedor?.id) return false;
+  const fallaGuardado = (msg) => {
+    guardandoRef.current = false;
+    setGuardando(false);
+    setErrorGuardado(msg);
+    alert(`❌ ${msg}`);
+    return false;
+  };
+
+  const guardarParcial = async ({ n, faseFinal, extra, paso, detalleLog = "" }) => {
+    if (!contenedor?.id || guardandoRef.current) return false;
+    const nombre = PASOS_PL[n].nombre;
+    if (cargaError || !baseRef.current)
+      return fallaGuardado(`No se guardó el ${nombre}: el packing list no terminó de cargar. Sal y vuelve a entrar antes de guardar.`);
+    guardandoRef.current = true;
     setGuardando(true);
+    setErrorGuardado("");
+    const local = localDePaso(n);
+
     const { data: fresh, error: errorFresh } = await cargarPorContenedor(contenedor.id);
-    if (errorFresh && plId) {
-      // No se pudo leer el registro más reciente antes de guardar — mejor
-      // no arriesgarse a pisar con admin_data vacío lo que otro paso ya
-      // tenga guardado. Se reintenta con el próximo guardado.
-      setGuardando(false);
-      return false;
+    if (errorFresh)
+      return fallaGuardado(`No se guardó el ${nombre}: no hay conexión con la base de datos. Revisa la señal e intenta de nuevo — lo de tu pantalla sigue ahí, pero NO quedó guardado.`);
+
+    const enBase = pasoDesdeRegistro(fresh, n);
+    if (fresh && !igual(enBase, baseRef.current[n]) && !igual(enBase, local)) {
+      const hora = fresh.updated_at
+        ? new Date(fresh.updated_at).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })
+        : "";
+      const detalle =
+        n === 2 ? `\n\nPallets ubicados en el camión:\n• Lo que guardó la otra persona: ${contarUbicados(enBase.layout_camion)} de 20\n• Lo que tienes en tu pantalla: ${contarUbicados(layoutCamion)} de 20`
+      : n === 3 ? `\n\nPallets ubicados en el contenedor:\n• Lo que guardó la otra persona: ${contarUbicados(enBase.layout_cont)} de 20\n• Lo que tienes en tu pantalla: ${contarUbicados(layout)} de 20`
+      : "";
+      const reemplazar = window.confirm(
+        `⚠️ Otra persona guardó el ${nombre} de este contenedor${hora ? ` a las ${hora}` : ""}, después de que abriste esta pantalla.${detalle}\n\n` +
+        `• Aceptar = REEMPLAZAR lo que esa persona guardó con lo de tu pantalla.\n` +
+        `• Cancelar = NO guardar y cargar lo más reciente (recomendado).`
+      );
+      if (!reemplazar) {
+        baseRef.current = { ...baseRef.current, [n]: enBase };
+        aplicarPasos(fresh, [n]);
+        guardandoRef.current = false;
+        setGuardando(false);
+        setAvisoRemoto(`Se cargó el ${nombre} que guardó la otra persona. Revísalo y vuelve a guardar si hace falta.`);
+        return "cancelado";
+      }
     }
+
     const row = {
-      id:            plId || fresh?.id || Date.now(),
+      id:            plIdRef.current || fresh?.id || Date.now(),
       contenedor_id: contenedor.id,
       fase:          Math.max(fresh?.fase || 1, faseFinal),
-      admin_data:    { ...(fresh?.admin_data || {}), ...pick(admin, adminKeys) },
+      admin_data:    { ...(fresh?.admin_data || {}), ...pick(admin, PASOS_PL[n].guarda) },
       ...extra,
     };
     const { data, error } = await guardar(row);
-    if (!error && data?.id) { setPlId(data.id); plIdRef.current = data.id; }
+    if (error)
+      return fallaGuardado(`No se guardó el ${nombre}${error.message ? ` (${error.message})` : ""}. Revisa la señal e intenta de nuevo — lo de tu pantalla sigue ahí, pero NO quedó guardado.`);
+
+    if (data?.id) { setPlId(data.id); plIdRef.current = data.id; }
+    baseRef.current = { ...baseRef.current, [n]: pasoDesdeRegistro(data || row, n) };
+    snapRef.current = { ...(snapRef.current || {}), [n]: local };
+    guardandoRef.current = false;
     setGuardando(false);
-    if (!error) {
-      setGuardadoOk(true);
-      setTimeout(() => setGuardadoOk(false), 2500);
-      if (paso) {
-        const usuario = nombreUsuarioSesion();
-        registrarActividad({
-          usuario,
-          modulo: "Packing List",
-          accion: `guardar_${paso.accion}`,
-          detalle: `${usuario || "Alguien"} guardó el ${paso.label} del contenedor ${admin.container || contenedor?.numContenedor || "—"}`,
-          referencia: admin.container || contenedor?.numContenedor || "",
-        });
-      }
+    setErrorGuardado("");
+    setGuardadoOk(true);
+    setTimeout(() => setGuardadoOk(false), 2500);
+    if (paso) {
+      const usuario = nombreUsuarioSesion();
+      registrarActividad({
+        usuario,
+        modulo: "Packing List",
+        accion: `guardar_${paso.accion}`,
+        detalle: `${usuario || "Alguien"} guardó el ${paso.label} del contenedor ${admin.container || contenedor?.numContenedor || "—"}${detalleLog}`,
+        referencia: admin.container || contenedor?.numContenedor || "",
+      });
     }
-    return !error;
+    return true;
   };
 
   const guardarPaso1 = (avanzar) => guardarParcial({
+    n: 1,
     faseFinal: avanzar ? 2 : fase,
-    adminKeys: PASO1_ADMIN_KEYS,
     extra: { total_cajas: totalCajas, cajas_input: cajasInput, pallets },
     paso: { label: "Paso 1 (Planta)", accion: "paso1" },
   });
 
   const guardarPaso2 = (avanzar) => guardarParcial({
+    n: 2,
     faseFinal: avanzar ? 3 : 2,
-    adminKeys: PASO2_ADMIN_KEYS,
     extra: { layout_camion: layoutCamion },
     paso: { label: "Paso 2 (Cargue)", accion: "paso2" },
+    detalleLog: ` — ${contarUbicados(layoutCamion)} de 20 pallets ubicados en el camión`,
   });
 
   // "← Volver" es una acción explícita: el usuario decide retroceder de
@@ -621,12 +845,11 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
   // sin mover su posición dentro del camión.
   const guardarYActualizarPaso2 = async () => {
     const ok = await guardarPaso2(false);
-    if (ok) {
-      const { data: fresh } = await cargarPorContenedor(contenedor.id);
-      if (fresh?.pallets?.length) setPallets(fresh.pallets);
-      if (fresh?.total_cajas) {
-        setTotalCajas(fresh.total_cajas);
-        setCajasInput(fresh.cajas_input || String(fresh.total_cajas));
+    if (ok === true) {
+      const { data: fresh, error } = await cargarPorContenedor(contenedor.id);
+      if (!error && fresh) {
+        baseRef.current = { ...baseRef.current, 1: pasoDesdeRegistro(fresh, 1) };
+        aplicarPasos(fresh, [1]);
       }
       setInfoActualizada(true);
       setTimeout(() => setInfoActualizada(false), 3000);
@@ -634,8 +857,8 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
   };
 
   const guardarPaso3 = () => guardarParcial({
+    n: 3,
     faseFinal: 3,
-    adminKeys: PASO3_ADMIN_KEYS,
     extra: { layout_cont: layout },
   });
 
@@ -699,7 +922,10 @@ export default function PackingListTab({ mob, contenedor, onClose }) {
       // "Pallet Verification" pueda buscarlo después — se guarda lo que haya
       // en pantalla (igual que el botón "Guardar" de este paso) antes de
       // generar la tirilla, así lo impreso coincide con lo que quedó guardado.
-      await guardarPaso1(false);
+      // Si no se guardó (falla ya avisada, o se cargó algo más nuevo de otra
+      // persona) no se imprime: el QR apuntaría a datos distintos de los impresos.
+      const ok = await guardarPaso1(false);
+      if (ok !== true) return;
       if (!plIdRef.current) {
         alert("No se pudo guardar el packing list antes de generar la tirilla. Intenta de nuevo.");
         return;
@@ -1828,11 +2054,24 @@ p{text-align:justify;margin-bottom:14px}
   };
 
   // ── Botones nav ───────────────────────────────────────────────
-  const SaveIndicator = () => (
-    <div style={{ display:"flex", alignItems:"center", gap:6, fontSize: m ? 12 : 10, color: guardadoOk ? "#00C9A7" : guardando ? "#F9A826" : "rgba(255,255,255,0.3)" }}>
-      {guardando ? "💾 Guardando..." : guardadoOk ? "✅ Guardado" : plId ? "☁️ Guardado en la nube" : "Sin guardar"}
-    </div>
-  );
+  // Antes, si un guardado fallaba seguía diciendo "Guardado en la nube"
+  // (solo miraba que el packing list existiera). Ahora muestra el fallo y
+  // los cambios pendientes del paso en pantalla.
+  const SaveIndicator = () => {
+    const sinGuardar = pasosConCambios().includes(fase);
+    const [texto, color] =
+        guardando     ? ["💾 Guardando...",        "#F9A826"]
+      : errorGuardado ? ["❌ No se guardó",          "#FF6B6B"]
+      : guardadoOk    ? ["✅ Guardado",              "#00C9A7"]
+      : sinGuardar    ? ["✏️ Cambios sin guardar",   "#F9A826"]
+      : plId          ? ["☁️ Guardado en la nube",   "rgba(255,255,255,0.3)"]
+      :                 ["Sin guardar",              "rgba(255,255,255,0.3)"];
+    return (
+      <div title={errorGuardado || undefined} style={{ display:"flex", alignItems:"center", gap:6, fontSize: m ? 12 : 10, color, fontWeight: errorGuardado && !guardando ? 700 : 400 }}>
+        {texto}
+      </div>
+    );
+  };
 
   const verificarClave = () => {
     if (claveInput === claveRequerida) {
@@ -1861,6 +2100,26 @@ p{text-align:justify;margin-bottom:14px}
     </div>
   );
 
+  if (cargaError) return (
+    <div style={{ textAlign:"center", padding:"40px 16px" }}>
+      <div style={{ fontSize: m ? 16 : 14, color:"#FF6B6B", fontWeight:700, marginBottom:8 }}>❌ No se pudo cargar el packing list</div>
+      <div style={{ fontSize: m ? 13 : 12, color:"rgba(255,255,255,0.6)", marginBottom:6, lineHeight:1.5 }}>
+        Revisa la señal de internet y dale Reintentar. No se muestra el formulario para que no se guarde en blanco encima de lo que ya está guardado.
+      </div>
+      <div style={{ fontSize: m ? 11 : 10, color:"rgba(255,255,255,0.35)", marginBottom:16 }}>{cargaError}</div>
+      <div style={{ display:"flex", gap:8, justifyContent:"center" }}>
+        {onClose && (
+          <button onClick={onClose} style={{ background:"rgba(255,255,255,0.06)", border:"1px solid rgba(255,255,255,0.15)", borderRadius:8, padding: m ? "12px 18px" : "8px 14px", color:"rgba(255,255,255,0.7)", cursor:"pointer", fontSize: m ? 14 : 12, fontFamily:"inherit" }}>
+            ← Volver
+          </button>
+        )}
+        <button onClick={() => setIntentoCarga(i => i + 1)} style={{ background:"linear-gradient(135deg,#00C9A7,#00a88e)", border:"none", borderRadius:8, padding: m ? "12px 18px" : "8px 14px", color:"white", cursor:"pointer", fontSize: m ? 14 : 12, fontWeight:700, fontFamily:"inherit" }}>
+          🔄 Reintentar
+        </button>
+      </div>
+    </div>
+  );
+
   // ─────────────────────────────────────────────────────────────
   // RENDER
   // ─────────────────────────────────────────────────────────────
@@ -1871,7 +2130,7 @@ p{text-align:justify;margin-bottom:14px}
       {contenedor && (
         <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom: m ? 16 : 12, background:"rgba(99,102,241,0.08)", border:"1px solid rgba(99,102,241,0.25)", borderRadius:10, padding: m ? "10px 14px" : "8px 14px" }}>
           {onClose && (
-            <button onClick={onClose} style={{ background:"rgba(255,255,255,0.06)", border:"1px solid rgba(255,255,255,0.12)", borderRadius:8, padding: m ? "8px 12px" : "5px 10px", color:"rgba(255,255,255,0.6)", cursor:"pointer", fontSize: m ? 14 : 12, fontFamily:"inherit", flexShrink:0 }}>
+            <button onClick={() => { if (puedeSalir()) onClose(); }} style={{ background:"rgba(255,255,255,0.06)", border:"1px solid rgba(255,255,255,0.12)", borderRadius:8, padding: m ? "8px 12px" : "5px 10px", color:"rgba(255,255,255,0.6)", cursor:"pointer", fontSize: m ? 14 : 12, fontFamily:"inherit", flexShrink:0 }}>
               ← Volver
             </button>
           )}
@@ -1882,6 +2141,13 @@ p{text-align:justify;margin-bottom:14px}
             </div>
           </div>
           <SaveIndicator />
+        </div>
+      )}
+
+      {avisoRemoto && (
+        <div style={{ display:"flex", alignItems:"flex-start", gap:10, marginBottom: m ? 14 : 10, background:"rgba(132,94,247,0.12)", border:"1px solid rgba(132,94,247,0.4)", borderRadius:10, padding: m ? "10px 14px" : "8px 12px", fontSize: m ? 13 : 11, color:"#d0bfff", lineHeight:1.45 }}>
+          <span style={{ flex:1 }}>🔔 {avisoRemoto}</span>
+          <button onClick={() => setAvisoRemoto("")} style={{ background:"none", border:"none", color:"rgba(255,255,255,0.5)", cursor:"pointer", fontSize: m ? 16 : 13, padding:0, fontFamily:"inherit" }}>✕</button>
         </div>
       )}
 
@@ -2259,9 +2525,10 @@ p{text-align:justify;margin-bottom:14px}
                 <NavBtn onClick={() => guardarPaso1(false)}>💾 Guardar</NavBtn>
                 <NavBtn primary onClick={async () => {
                   setSelPid(null);
+                  // Si falla, guardarParcial ya avisó; si se cargó algo más
+                  // nuevo de otra persona, se queda aquí para revisarlo.
                   const ok = await guardarPaso1(true);
-                  if (ok) setFase(2);
-                  else alert("No se pudo guardar el Paso 1. Revisa tu conexión e intenta de nuevo antes de continuar.");
+                  if (ok === true) setFase(2);
                 }}>
                   Continuar a Carga Camión →
                 </NavBtn>
@@ -2398,9 +2665,10 @@ p{text-align:justify;margin-bottom:14px}
               <NavBtn onClick={() => volverAPaso(1)}>← Volver</NavBtn>
               <NavBtn onClick={() => guardarPaso2(false)}>💾 Guardar</NavBtn>
               <NavBtn primary onClick={async () => {
+                // Si falla, guardarParcial ya avisó; si se cargó algo más
+                // nuevo de otra persona, se queda aquí para revisarlo.
                 const ok = await guardarPaso2(true);
-                if (ok) setFase(3);
-                else alert("No se pudo guardar el Paso 2. Revisa tu conexión e intenta de nuevo antes de continuar.");
+                if (ok === true) setFase(3);
               }}>
                 🔓 Autorizar contenedor →
               </NavBtn>
