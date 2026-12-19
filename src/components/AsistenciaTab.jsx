@@ -515,7 +515,9 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
   // ── Pasos 3 y 4: solo con un proceso abierto ──
   if (!sesionActiva) return null;
   // Estimado en vivo (mismo cálculo del informe): quien se fue antes que el grupo ya sale "por horas".
-  const liqVivo = liquidarContenedor({ sesion: sesionActiva, eventos, ajustes, reglas: reglasSesion });
+  // Los administrativos no se liquidan por contenedor (ni cuentan como jornada del grupo).
+  const esAdm = new Set(empleados.filter(e => e.administrativo).map(e => e.num));
+  const liqVivo = liquidarContenedor({ sesion: sesionActiva, eventos: eventos.filter(e => !esAdm.has(e.empNum)), ajustes, reglas: reglasSesion });
   const totalPago = liqVivo.total;
 
   return (

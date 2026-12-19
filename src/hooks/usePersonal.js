@@ -7,6 +7,7 @@ const rowToEmp = (r) => ({
   direccion: r.direccion || "", contactoEmergencia: r.contacto_emergencia || "", telEmergencia: r.tel_emergencia || "",
   titularNombre: r.titular_nombre || "", titularDoc: r.titular_doc || "", titularDocNum: r.titular_doc_num || "",
   esTemporal: r.es_temporal || false,
+  administrativo: !!r.administrativo,
 });
 
 export function usePersonal() {
@@ -170,6 +171,8 @@ export function usePersonal() {
       banco: campos.banco, cuenta: campos.cuenta, direccion: campos.direccion,
       contacto_emergencia: campos.contactoEmergencia, tel_emergencia: campos.telEmergencia,
       titular_nombre: campos.titularNombre, titular_doc: campos.titularDoc, titular_doc_num: campos.titularDocNum,
+      // Solo si viene (la columna la crea supabase-empleados-administrativo-migration.sql).
+      ...(campos.administrativo !== undefined ? { administrativo: !!campos.administrativo } : {}),
     }).eq("num", num);
     if (error) {
       supabase.from("empleados").select("*").eq("activo", true).order("no")

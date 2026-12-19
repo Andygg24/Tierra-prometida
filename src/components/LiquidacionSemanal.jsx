@@ -43,20 +43,29 @@ async function cargarSemana(lunes, desde = lunes, hasta = sumarDias(lunes, 7)) {
     activa: !!r.activa, asignados: Array.isArray(r.asignados) ? r.asignados : [],
     fotos: Array.isArray(r.fotos) ? r.fotos : [],
   }));
-  const base = { ok:true, sesiones, semana, sinTablaControl, eventos:[], ajustes:[], correcciones:[], personas:{} };
+  const base = { ok:true, sesiones, semana, sinTablaControl, eventos:[], ajustes:[], correcciones:[], personas:{}, administrativos:[] };
   if (!sesiones.length) return base;
   const ids = sesiones.map(s => s.id);
-  const [{ data: evs, error: e1 }, { data: ajs, error: e2 }, corr] = await Promise.all([
+  // El personal administrativo no se liquida por contenedor: se quitan sus
+  // marcaciones antes de calcular (si no, su jornada contaría como la del grupo).
+  const { data: adm, error: eAdm } = await supabase.from("empleados").select("num").eq("administrativo", true);
+  const administrativos = eAdm ? [] : (adm || []).map(a => a.num);
+  const esAdm = new Set(administrativos);
+  sesiones.forEach(s => { s.asignados = s.asignados.filter(n => !esAdm.has(n)); });
+  const [{ data: evsTodos, error: e1 }, { data: ajs, error: e2 }, corr] = await Promise.all([
     supabase.from("asistencia_eventos").select("*").in("sesion_id", ids),
     supabase.from("contenedor_ajustes").select("*").in("contenedor_id", [...new Set(sesiones.map(s => s.contenedorId))]),
     cargarCorrecciones(ids),
   ]);
   if (e1 || e2) return { ok:false, msg: (e1 || e2).message };
+  const evs = (evsTodos || []).filter(e => !esAdm.has(e.emp_num));
+  const admConMarcas = [...new Set((evsTodos || []).filter(e => esAdm.has(e.emp_num)).map(e => e.emp_num))];
   // Datos de todos (también temporales que quedaron inactivos al cerrar el proceso).
   const nums = [...new Set([...(evs || []).map(e => e.emp_num), ...sesiones.flatMap(s => s.asignados)])];
   const { data: emps } = nums.length ? await supabase.from("empleados").select("num,nombre,area,tel,banco,cuenta").in("num", nums) : { data: [] };
   return {
     ...base,
+    administrativos: admConMarcas, faltaColumnaAdm: !!eAdm,
     personas: Object.fromEntries((emps || []).map(e => [e.num, { nombre: e.nombre, area: e.area || "", tel: e.tel || "", banco: e.banco || "", cuenta: e.cuenta || "" }])),
     eventos: (evs || []).map(r => ({ id: r.id, sesionId: r.sesion_id, empNum: r.emp_num, tipo: r.tipo, hora: r.hora, via: r.via || "qr" })),
     ajustes: (ajs || []).map(r => ({ contenedorId: r.contenedor_id, empNum: r.emp_num || null, concepto: r.concepto || "", monto: Number(r.monto || 0), createdAt: r.created_at })),
@@ -380,6 +389,17 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
                   <button onClick={() => setMotivoDesbloqueo(null)} style={btnSecundario}>Cancelar</button>
                 </div>
               )}
+            </div>
+          )}
+
+          {datos.administrativos?.length > 0 && (
+            <div style={{ ...card, fontSize:11.5, color:"rgba(255,255,255,0.6)", padding:"9px 14px" }}>
+              👔 No se liquidan ({datos.administrativos.length} administrativo{datos.administrativos.length > 1 ? "s" : ""} con marcaciones {porDia ? "este día" : "esta semana"}): {datos.administrativos.map(nombreDe).join(", ")}.
+            </div>
+          )}
+          {datos.faltaColumnaAdm && (
+            <div style={{ ...aviso("#ef4444"), color:"#fca5a5" }}>
+              ⚠️ Para separar a los administrativos falta correr <strong>supabase-empleados-administrativo-migration.sql</strong> en Supabase. Mientras tanto se liquida a todos.
             </div>
           )}
 
