@@ -230,3 +230,14 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
     };
   });
 }
+
+// Liquidación de UN día: mismas reglas por contenedor (completo o por horas)
+// y ajustes, pero SIN horas extra — esas se calculan sobre las horas de toda
+// la semana y se pagan al cerrarla (si se calcularan por día, un día largo y
+// otro corto pagarían extra aunque la semana no pase del máximo).
+// sesiones: solo las abiertas ese día.
+export function liquidarDia({ sesiones, eventos, ajustes = [], reglas = REGLAS_BASE }) {
+  return liquidarSemana({ sesiones, eventos, ajustes, reglas }).map(f => ({
+    ...f, horasExtra: 0, valorExtra: 0, total: f.base + f.totalAjustes,
+  }));
+}

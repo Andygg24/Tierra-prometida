@@ -52,4 +52,5 @@ export const PROCESO = {
   semana_cerrada: { txt: "Semana cerrada",       color: "#fca5a5" },
   inactivo:       { txt: "Inactivo en Personal", color: "#fca5a5" },
   ignorada:       { txt: "No es trabajador",     color: "rgba(255,255,255,0.45)" },
+  corregida:      { txt: "Corregida a mano",     color: "#93c5fd" },
 };

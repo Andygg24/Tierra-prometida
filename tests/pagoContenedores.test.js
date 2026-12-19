@@ -4,7 +4,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
-  liquidarSemana, liquidarContenedor, pagosDelProceso, horasEnProceso, reglasVigentes, lunesDe, REGLAS_BASE,
+  liquidarSemana, liquidarDia, liquidarContenedor, pagosDelProceso, horasEnProceso, reglasVigentes, lunesDe, REGLAS_BASE,
 } from "../src/utils/pagoContenedores.js";
 
 const H = 3600000;
@@ -193,5 +193,28 @@ describe("Reglas editables", () => {
   test("lunesDe devuelve el lunes de la semana (domingo pertenece a la semana anterior)", () => {
     assert.equal(lunesDe(new Date(2026, 11, 6, 15)).getDate(), 30); // domingo 6-dic → lunes 30-nov
     assert.equal(lunesDe(new Date(2026, 11, 7, 1)).getDate(), 7);   // lunes 7-dic
+  });
+});
+
+describe("Liquidación por día", () => {
+  test("un día largo no paga horas extra en el día; la semana sí, si pasa del máximo", () => {
+    // Ana: lunes 12 h, martes 12 h (2 contenedores, máximo 20 h → 4 h extra en la semana)
+    const d = semana([{ dia: 0, horas: { A: 12 } }, { dia: 1, horas: { A: 12 } }]);
+    const lunes = liquidarDia({ ...d, sesiones: d.sesiones.filter(s => s.id === 1) });
+    assert.equal(persona(lunes, "A").total, 120000);
+    assert.equal(persona(lunes, "A").horasExtra, 0);
+    const sem = liquidarSemana(d);
+    assert.equal(persona(sem, "A").horasExtra, 4);
+    assert.equal(persona(sem, "A").total, 240000 + 40000);
+  });
+  test("día largo + día corto: la semana no paga extra (por eso no se calcula por día)", () => {
+    const d = semana([{ dia: 0, horas: { A: 12 } }, { dia: 1, horas: { A: 8 } }]);
+    assert.equal(persona(liquidarSemana(d), "A").horasExtra, 0);
+  });
+  test("pago por horas y ajustes se mantienen en el día", () => {
+    const d = semana([{ dia: 0, horas: { A: 10, B: 5 } }], { ajustes: [{ contenedorId: 1, empNum: "B", concepto: "Bono", monto: 5000, createdAt: iso(LUNES + H) }] });
+    const f = liquidarDia(d);
+    assert.equal(persona(f, "A").total, 120000);
+    assert.equal(persona(f, "B").total, 60000 + 5000);
   });
 });

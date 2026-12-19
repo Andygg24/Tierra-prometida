@@ -86,6 +86,9 @@ export function useLiquidaciones() {
       contenedores: reg.contenedores ?? null,
       metodo_pago:  reg.metodoPago  ?? null,
       html:         reg.html        ?? null,
+      // De dónde salió el pago ("dia:AAAA-MM-DD" / "semana:AAAA-MM-DD"), para
+      // no pagar dos veces. Solo se manda si viene, por si la columna aún no existe.
+      ...(reg.origen ? { origen: reg.origen } : {}),
     };
     // Optimistic insert — no depender solo del roundtrip de tiempo real
     setLiquidaciones(prev => [rowToLiq(row), ...prev.slice(0, 199)]);
