@@ -130,7 +130,7 @@ export async function buildInformeContenedor({ sesion: sesionIn, numContenedor, 
     <div class="stat"><div class="stl">Fecha</div><div class="stv">${fechaLarga(sesion.abiertaEn)}</div></div>
     <div class="stat"><div class="stl">Turno</div><div class="stv">${esc(sesion.turno || "—")}</div></div>
     <div class="stat"><div class="stl">Inicio</div><div class="stv">${hora(sesion.abiertaEn)}</div></div>
-    <div class="stat"><div class="stl">Fin</div><div class="stv">${sesion.cerradaEn ? hora(sesion.cerradaEn) : "En curso"}</div></div>
+    <div class="stat"><div class="stl">Fin</div><div class="stv">${sesion.cerradaEn ? hora(sesion.cerradaEn) : "En curso"}${sesion.cerradaPor?.startsWith("Cierre automático") ? '<div style="font-size:9px;color:#6366F1">cierre automático</div>' : ""}</div></div>
     <div class="stat"><div class="stl">Duración</div><div class="stv">${horasFmt(liq.duracionMs)}</div></div>
   </div>
   <div class="stats">

@@ -11,7 +11,7 @@ const rowToSesion = (r) => ({
   grupoTrabajoId: r.grupo_trabajo_id, fecha: r.fecha,
   valorBase: Number(r.valor_base || 0), fotos: Array.isArray(r.fotos) ? r.fotos : [],
   asignados: Array.isArray(r.asignados) ? r.asignados : [],
-  abiertaPor: r.abierta_por || "", abiertaEn: r.abierta_en, cerradaEn: r.cerrada_en,
+  abiertaPor: r.abierta_por || "", abiertaEn: r.abierta_en, cerradaEn: r.cerrada_en, cerradaPor: r.cerrada_por || "",
   activa: !!r.activa,
 });
 

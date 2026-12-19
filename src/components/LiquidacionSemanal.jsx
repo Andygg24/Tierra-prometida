@@ -41,7 +41,7 @@ async function cargarSemana(lunes, desde = lunes, hasta = sumarDias(lunes, 7)) {
   const sinTablaControl = !est.ok && est.sinTabla;
   const sesiones = (ses || []).map(r => ({
     id: r.id, contenedorId: r.contenedor_id, turno: r.turno,
-    valorBase: Number(r.valor_base || 0), abiertaEn: r.abierta_en, cerradaEn: r.cerrada_en,
+    valorBase: Number(r.valor_base || 0), abiertaEn: r.abierta_en, cerradaEn: r.cerrada_en, cerradaPor: r.cerrada_por || "",
     activa: !!r.activa, asignados: Array.isArray(r.asignados) ? r.asignados : [],
     fotos: Array.isArray(r.fotos) ? r.fotos : [],
   }));
