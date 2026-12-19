@@ -67,7 +67,7 @@ function resumirPorPersona(eventos) {
 
 // `fin`: hora de cierre del día, o null si la jornada sigue abierta (vista previa).
 // `etiqueta`: si viene, reemplaza el aviso de jornada (vista de un día elegido).
-async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, contenedorDe, etiqueta }) {
+async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, contenedorDe, etiqueta, esAdm = () => false }) {
   const logoSrc = await cargarLogoBase64();
   const personas = resumirPorPersona(eventos).sort((a, b) => nombreDe(a.num).localeCompare(nombreDe(b.num)));
   const adentro = personas.filter(p => p.sigueAdentro).length;
@@ -75,7 +75,7 @@ async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, c
   // Contenedores en los que marcó cada persona (y todos los del periodo).
   const contsDe = (evs) => [...new Set(evs.filter(e => e.sesionId).map(e => contenedorDe(e.sesionId)))];
   const contenedores = contsDe(eventos);
-  const filas = personas.map(p => {
+  const fila = (p) => {
     const movimientos = p.eventos.map(e =>
       `<span style="color:${e.tipo === "entrada" ? "#1D6F42" : "#e53935"}">${e.tipo === "entrada" ? "↳" : "↰"} ${horaFmt(e.hora)}</span>`
     ).join(" · ");
@@ -89,11 +89,16 @@ async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, c
       <td style="white-space:nowrap;font-weight:700">${duracionFmt(p.adentroMs)}${p.sigueAdentro ? ' <span style="font-weight:400;color:#999">(en curso)</span>' : ""}</td>
       <td style="font-size:10px">${movimientos}</td>
     </tr>`;
-  }).join("");
+  };
+  // Operarios y personal administrativo en tablas aparte.
+  const operarios = personas.filter(p => !esAdm(p.num));
+  const administrativos = personas.filter(p => esAdm(p.num));
+  const filas = operarios.map(fila).join("");
+  const filasAdm = administrativos.map(fila).join("");
 
   const filasMov = [...eventos].sort((a, b) => new Date(a.hora) - new Date(b.hora)).map(e => `<tr>
       <td style="white-space:nowrap">${horaFmt(e.hora)}</td>
-      <td><strong>${nombreDe(e.empNum)}</strong></td>
+      <td><strong>${nombreDe(e.empNum)}</strong>${esAdm(e.empNum) ? ' <span style="font-size:9px;color:#6366F1">👔 adm.</span>' : ""}</td>
       <td style="color:${e.tipo === "entrada" ? "#1D6F42" : "#e53935"};font-weight:700">${e.tipo === "entrada" ? "↳ Entrada" : "↰ Salida"}</td>
       <td>${contenedorDe(e.sesionId)}</td>
       <td style="color:#666">${viaTexto(e.via)}</td>
@@ -130,7 +135,8 @@ async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, c
   <div class="stats">
     <div class="stat"><div class="stl">Desde</div><div class="stv">${fechaHoraFmt(inicio)}</div></div>
     <div class="stat"><div class="stl">Hasta</div><div class="stv">${fin ? fechaHoraFmt(fin) : "En curso"}</div></div>
-    <div class="stat"><div class="stl">Personas que entraron</div><div class="stv">${personas.length}</div></div>
+    <div class="stat"><div class="stl">Operarios que entraron</div><div class="stv">${operarios.length}</div></div>
+    ${administrativos.length ? `<div class="stat"><div class="stl">Administrativos</div><div class="stv">${administrativos.length}</div></div>` : ""}
     <div class="stat"><div class="stl">Adentro ahora</div><div class="stv">${adentro}</div></div>
     <div class="stat"><div class="stl">Movimientos</div><div class="stv">${eventos.length}</div></div>
   </div>
@@ -138,12 +144,18 @@ async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, c
     <div class="stat"><div class="stl">Contenedor${contenedores.length > 1 ? "es" : ""} procesado${contenedores.length > 1 ? "s" : ""}</div><div class="stv">${contenedores.length ? contenedores.join("<br>") : "Sin proceso de contenedor"}</div></div>
   </div>
 
-  <div class="sec">Resumen por persona</div>
+  <div class="sec">Operarios — resumen por persona</div>
   <p style="font-size:9px;color:#999;margin-bottom:8px;font-style:italic">↳ entrada · ↰ salida — "Tiempo adentro" suma cada tramo entre una entrada y su salida.</p>
   <table>
     <thead><tr><th>Nombre</th><th>Documento</th><th>Contenedor</th><th style="text-align:center">Estado actual</th><th>Primera entrada</th><th>Última salida</th><th>Tiempo adentro</th><th>Movimientos</th></tr></thead>
-    <tbody>${filas || `<tr><td colspan="8" style="text-align:center;color:#999;padding:16px">Nadie ha pasado por el biométrico en esta jornada.</td></tr>`}</tbody>
+    <tbody>${filas || `<tr><td colspan="8" style="text-align:center;color:#999;padding:16px">Ningún operario ha pasado por el biométrico en esta jornada.</td></tr>`}</tbody>
   </table>
+
+  ${filasAdm ? `<div class="sec">👔 Personal administrativo (no se liquida)</div>
+  <table>
+    <thead><tr><th>Nombre</th><th>Documento</th><th>Contenedor</th><th style="text-align:center">Estado actual</th><th>Primera entrada</th><th>Última salida</th><th>Tiempo adentro</th><th>Movimientos</th></tr></thead>
+    <tbody>${filasAdm}</tbody>
+  </table>` : ""}
 
   ${filasMov ? `<div class="sec">Todos los movimientos en orden</div>
   <table>
@@ -203,6 +215,7 @@ También se quita el "Presente" que el biométrico marcó ese día. Esto no se p
 
   const nombreDe = (num) => empleados.find(e => e.num === num)?.nombre || num;
   const docDe    = (num) => num;
+  const esAdm    = (num) => !!empleados.find(e => e.num === num)?.administrativo;
   const contenedorDe = (sesionId) => {
     if (!sesionId) return "—";
     const s = vistaDia?.sesiones?.[sesionId] || bio.sesionesHoy[sesionId] || (asisQR.sesionActiva?.id === sesionId ? asisQR.sesionActiva : null);
@@ -223,8 +236,8 @@ También se quita el "Presente" que el biométrico marcó ese día. Esto no se p
   const nombreArchivo = (ext = "html") => `Biometrico_${fechaVista || bio.inicioJornada.slice(0, 10)}.${ext}`;
 
   const informeVista = () => fechaVista
-    ? buildInformeBiometrico({ inicio: vistaDia.desde, fin: vistaDia.hasta, eventos: eventosVista, nombreDe, docDe, contenedorDe, etiqueta: `📅 MOVIMIENTOS DEL ${fechaLarga(fechaVista).toUpperCase()}` })
-    : buildInformeBiometrico({ inicio: bio.inicioJornada, fin: null, eventos: bio.eventosHoy, nombreDe, docDe, contenedorDe });
+    ? buildInformeBiometrico({ inicio: vistaDia.desde, fin: vistaDia.hasta, eventos: eventosVista, nombreDe, docDe, contenedorDe, esAdm, etiqueta: `📅 MOVIMIENTOS DEL ${fechaLarga(fechaVista).toUpperCase()}` })
+    : buildInformeBiometrico({ inicio: bio.inicioJornada, fin: null, eventos: bio.eventosHoy, nombreDe, docDe, contenedorDe, esAdm });
 
   const verInforme = async () => {
     setGenerando(true);
@@ -274,7 +287,7 @@ También se quita el "Presente" que el biométrico marcó ese día. Esto no se p
     if (!window.confirm(`¿Cerrar el día? Se abre el informe de la jornada (desde ${fechaHoraFmt(bio.inicioJornada)}) y el Biométrico empieza un registro nuevo: la lista queda vacía y el próximo escaneo de cada persona cuenta como entrada.`)) return;
     setCerrandoDia(true);
     const fin = new Date().toISOString();
-    const html = await buildInformeBiometrico({ inicio: bio.inicioJornada, fin, eventos: bio.eventosHoy, nombreDe, docDe, contenedorDe });
+    const html = await buildInformeBiometrico({ inicio: bio.inicioJornada, fin, eventos: bio.eventosHoy, nombreDe, docDe, contenedorDe, esAdm });
     const r = await bio.cerrarDia();
     setCerrandoDia(false);
     if (!r.ok) { setFeedback({ ok:false, msg:`No se pudo cerrar el día: ${r.msg}` }); setTimeout(() => setFeedback(null), 5000); return; }

@@ -136,7 +136,10 @@ export function pagosDelProceso(eventosSesion, { valor, cerrado, reglas = REGLAS
     const pago = parcial ? Math.min(valor, Math.round(efectivo(h) / HORA_MS * valorHora)) : valor;
     const obs = [...h.obs];
     if (parcial) obs.push(`Trabajó ${horasFmt(efectivo(h))} de ${horasFmt(referenciaMs)} del grupo — se paga por horas: ${horasFmt(efectivo(h))} × ${fmtCOP(valorHora)} = ${fmtCOP(pago)}`);
-    res.set(num, { ...h, obs, parcial, pago, valorHora, referenciaMs });
+    // Lo que lleva ganado hasta ahora, sin importar a qué hora llegó: horas × valor hora
+    // (sin pasar del contenedor). Con el proceso cerrado es igual al pago.
+    const vaGanando = cerrado ? pago : Math.min(valor, Math.round(efectivo(h) / HORA_MS * valorHora));
+    res.set(num, { ...h, obs, parcial, pago, vaGanando, valorHora, referenciaMs });
   }
   return res;
 }
@@ -199,7 +202,7 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
     const etiqueta = `${s.numContenedor} (${diaHoraFmt(s.abiertaEn)})`;
     for (const h of liq.personas) {
       const p = persona(h.num);
-      p.procesos.push({ sesionId: s.id, numContenedor: s.numContenedor, abiertaEn: s.abiertaEn, valor: s.valorBase, ms: h.ms, enCursoMs: h.enCursoMs || 0, parcial: h.parcial, pago: h.pago, valorHora: h.valorHora, activa: s.activa });
+      p.procesos.push({ sesionId: s.id, numContenedor: s.numContenedor, abiertaEn: s.abiertaEn, valor: s.valorBase, ms: h.ms, enCursoMs: h.enCursoMs || 0, parcial: h.parcial, pago: h.pago, vaGanando: h.vaGanando ?? h.pago, valorHora: h.valorHora, activa: s.activa });
       h.obs.forEach(o => p.obs.push(`${etiqueta}: ${o}`));
       if (s.activa) p.obs.push(`${etiqueta}: el proceso sigue abierto — sus horas y pago pueden cambiar`);
       h.ajustes.forEach(a => p.ajustes.push({ concepto: `${a.concepto} — ${s.numContenedor}`, monto: a.monto }));
@@ -216,6 +219,7 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
     const ms = p.procesos.reduce((s, x) => s + x.ms, 0);
     // Con un proceso abierto: lo que lleva desde su última entrada (solo para mostrar; no se paga ni cuenta para extra).
     const enCursoMs = p.procesos.reduce((s, x) => s + (x.enCursoMs || 0), 0);
+    const vaGanandoBase = p.procesos.reduce((s, x) => s + (x.vaGanando ?? x.pago), 0);
     const msCompletos = completos.reduce((s, x) => s + x.ms, 0);
     const horasMin = contenedores * reglas.horasMin;
     const horasMax = contenedores * reglas.horasMax;
@@ -229,6 +233,7 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
       ms, enCursoMs, msCompletos, horasMin, horasMax, horasExtra,
       base, valorExtra, ajustes: p.ajustes, totalAjustes,
       total: base + valorExtra + totalAjustes, obs: p.obs,
+      vaGanando: vaGanandoBase + totalAjustes,
     };
   });
 }

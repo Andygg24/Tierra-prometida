@@ -218,3 +218,25 @@ describe("Liquidación por día", () => {
     assert.equal(persona(f, "B").total, 60000 + 5000);
   });
 });
+
+describe("Lo que va ganando (proceso abierto)", () => {
+  test("cuenta horas × valor hora sin importar la hora de llegada, sin pasar del contenedor", () => {
+    const ahora = Date.now();
+    const sesion = { id: 1, contenedorId: 1, numContenedor: "C1", valorBase: 120000, abiertaEn: iso(ahora - 5 * H), cerradaEn: null, activa: true, asignados: [] };
+    const eventos = [
+      { sesionId: 1, empNum: "A", tipo: "entrada", hora: iso(ahora - 3 * H) },   // lleva 3 h
+      { sesionId: 1, empNum: "B", tipo: "entrada", hora: iso(ahora - 2 * H) },   // llegó 1 h tarde: lleva 2 h
+      { sesionId: 1, empNum: "C", tipo: "entrada", hora: iso(ahora - 12 * H) },  // lleva 12 h: tope del contenedor
+    ];
+    const f = liquidarSemana({ sesiones: [sesion], eventos, reglas: REGLAS_BASE });
+    assert.ok(Math.abs(persona(f, "A").vaGanando - 36000) <= 20);
+    assert.ok(Math.abs(persona(f, "B").vaGanando - 24000) <= 20);
+    assert.equal(persona(f, "C").vaGanando, 120000);
+  });
+  test("con el proceso cerrado, lo que va ganando es el pago", () => {
+    const d = semana([{ dia: 0, horas: { A: 10, B: 5 } }]);
+    const f = liquidarSemana(d);
+    assert.equal(persona(f, "A").vaGanando, persona(f, "A").total);
+    assert.equal(persona(f, "B").vaGanando, persona(f, "B").total);
+  });
+});

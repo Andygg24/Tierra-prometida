@@ -318,6 +318,7 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
   const informe = async (sesion) => buildInformeContenedor({
     sesion, numContenedor: contenedorActivo?.numContenedor || `#${sesionActiva.contenedorId}`,
     eventos, ajustes, nombreDe, docDe, reglas: reglasSesion,
+    administrativos: empleados.filter(e => e.administrativo).map(e => e.num),
     correcciones: (await cargarCorrecciones([sesion.id])).correcciones,
   });
   const onVerVistaPrevia = async () => {
@@ -539,7 +540,7 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
           </div>
         ) : (
           <div style={{ display:"flex", flexDirection:"column", gap:6, maxHeight:320, overflowY:"auto", marginBottom:10 }}>
-            {personasContenedor.map(num => {
+            {[...personasContenedor].sort((a, b) => esAdm.has(a) - esAdm.has(b)).map(num => {
               const emp = empleados.find(e => e.num === num);
               const asistio = miembrosActivos.includes(num);
               const propios = eventos.filter(ev => ev.empNum === num);
@@ -549,13 +550,22 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
               else if (ultimo.tipo === "entrada") { estadoTexto = `🟢 Adentro desde ${new Date(ultimo.hora).toLocaleTimeString("es-CO",{hour:"2-digit",minute:"2-digit"})}`; estadoColor = "#00C9A7"; }
               else { estadoTexto = `🔴 Salió a las ${new Date(ultimo.hora).toLocaleTimeString("es-CO",{hour:"2-digit",minute:"2-digit"})}`; estadoColor = "#FF6B6B"; }
               const vueltas = propios.filter(ev => ev.tipo === "entrada").length;
+              const liqP = liqVivo.personas.find(h => h.num === num);
               return (
                 <div key={num} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:8, fontSize:12, color:"white", background:"rgba(255,255,255,0.04)", borderRadius:8, padding:"9px 10px" }}>
                   <div style={{ minWidth:0 }}>
-                    <div style={{ fontWeight:700 }}>{nombreDe(num)}</div>
+                    <div style={{ fontWeight:700 }}>
+                      {nombreDe(num)}
+                      {esAdm.has(num) && <span style={{ fontSize:9, background:"rgba(99,102,241,0.2)", color:"#a5b4fc", borderRadius:5, padding:"2px 6px", fontWeight:700, marginLeft:6 }}>👔 ADMINISTRATIVO · no se liquida</span>}
+                    </div>
                     <div style={{ fontSize:10, color: estadoColor, fontWeight:700 }}>
                       {estadoTexto}{vueltas > 1 ? ` · ${vueltas}ª entrada` : ""}
                     </div>
+                    {liqP && (liqP.ms + liqP.enCursoMs) > 0 && (
+                      <div style={{ fontSize:10.5, color:"#93c5fd", fontWeight:700, marginTop:2 }} title="Horas que lleva × valor hora">
+                        💰 Va ganando {fmtCOP(liqP.vaGanando)} · {horasFmt(liqP.ms + liqP.enCursoMs)}{liqP.parcial ? " · por horas" : ""}
+                      </div>
+                    )}
                   </div>
                   <div style={{ display:"flex", gap:6, flexShrink:0, flexWrap:"wrap" }}>
                     {emp && !asistio && <button onClick={() => onGenerarQR(emp)} style={{ ...btnSecundario, padding:"5px 9px", fontSize:11 }}>📇 QR</button>}
@@ -639,7 +649,8 @@ function SesionPanel({ seccion, asisQR, procesos, grupos, empleados, guardarCont
                 <div key={h.num} style={{ display:"flex", justifyContent:"space-between", gap:8, fontSize:12, color:"white" }}>
                   <span>{nombreDe(h.num)}{h.obs.length > 0 && <span title={h.obs.join("\n")} style={{ color:"#fbbf24" }}> ⚠️</span>}</span>
                   <span style={{ color:"rgba(255,255,255,0.55)", marginLeft:"auto" }}>{horasFmt(h.ms + h.enCursoMs)}{h.sigueAdentro ? " ⏱" : ""}{h.parcial && <span style={{ color:"#fbbf24" }}> · por horas</span>}</span>
-                  <span style={{ fontWeight:700, minWidth:90, textAlign:"right" }}>{fmtCOP(h.total)}</span>
+                  {h.sigueAdentro && <span style={{ color:"#93c5fd", minWidth:110, textAlign:"right" }} title="Horas que lleva × valor hora">va {fmtCOP(h.vaGanando)}</span>}
+                  <span style={{ fontWeight:700, minWidth:90, textAlign:"right" }} title="Si termina con el grupo">{fmtCOP(h.total)}</span>
                 </div>
               ))}
             </div>
