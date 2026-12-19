@@ -131,8 +131,14 @@ async function sincronizar() {
 
   // 4. Convertir lo pendiente en entradas/salidas (si la conversión está activada)
   const conv = await sb("POST", "rpc/huellero_procesar", {});
-  log(`OK · ${personas.length} personas · ${marcas.length} marcaciones revisadas desde ${desde} · ${nuevas} nuevas · ${conv || 0} pasadas a Asistencia`);
+  // Para que el registro no crezca sin fin: se anota cuando llega algo nuevo
+  // y, si no, una señal de vida cada hora.
+  vueltas++;
+  if (nuevas || conv || vueltas === 1 || vueltas % 60 === 0) {
+    log(`OK · ${personas.length} personas · ${marcas.length} marcaciones revisadas desde ${desde} · ${nuevas} nuevas · ${conv || 0} pasadas a Asistencia`);
+  }
 }
+let vueltas = 0;
 
 // ── Ciclo ──────────────────────────────────────────────────────────────
 let corriendo = false;

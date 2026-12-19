@@ -314,6 +314,10 @@ function PersonalDemo() {
                 <input placeholder="Teléfono" value={editForm.tel||""} onChange={e=>setEditForm(f=>({...f,tel:e.target.value}))} style={{...inp,flex:1}} />
                 <input placeholder="Área"     value={editForm.area||""} onChange={e=>setEditForm(f=>({...f,area:e.target.value}))} style={{...inp,flex:1}} />
               </div>
+              <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:12, color:"rgba(255,255,255,0.8)", cursor:"pointer", background:"rgba(99,102,241,0.08)", border:"1px solid rgba(99,102,241,0.25)", borderRadius:8, padding:"8px 10px" }}>
+                <input type="checkbox" checked={!!editForm.administrativo} onChange={e=>setEditForm(f=>({...f,administrativo:e.target.checked}))} />
+                <span><b>Administrativo</b> — no se le liquida por contenedor (sí se ve su asistencia)</span>
+              </label>
               <div style={{ fontSize:10, color:"rgba(255,255,255,0.4)", textTransform:"uppercase", letterSpacing:0.5, marginTop:4 }}>📍 Dirección</div>
               <input placeholder="Dirección" value={editForm.direccion||""} onChange={e=>setEditForm(f=>({...f,direccion:e.target.value}))} style={inp} />
               <div style={{ fontSize:10, color:"rgba(255,255,255,0.4)", textTransform:"uppercase", letterSpacing:0.5, marginTop:4 }}>🚨 Contacto de emergencia</div>
@@ -515,6 +519,7 @@ function PersonalDemo() {
                       <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:3, flexWrap:"wrap" }}>
                         {showBroadcast && <span style={{ fontSize:16, color:isSel?"#25D366":"rgba(255,255,255,0.2)" }}>{isSel?"☑️":"⬜"}</span>}
                         <span style={{ fontSize:13, color:"white", fontWeight:700 }}>{emp.nombre}</span>
+                        {emp.administrativo && <span style={{ fontSize:9, background:"rgba(99,102,241,0.2)", color:"#a5b4fc", borderRadius:5, padding:"2px 6px", fontWeight:700 }}>ADMINISTRATIVO</span>}
                         {isExtra && <span style={{ fontSize:9, background:"rgba(132,94,247,0.2)", color:"#845EF7", borderRadius:5, padding:"2px 6px", fontWeight:700 }}>NUEVO</span>}
                       </div>
                       <div style={{ fontSize:11, color:"rgba(255,255,255,0.52)", lineHeight:1.6 }}>
@@ -1155,7 +1160,8 @@ Documento informativo. Para efectos contables y legales, consulte al contador.</
               <div style={lbl}>Empleado</div>
               <CustomSelect value={selEmp} onChange={e=>{setSelEmp(e.target.value);setNumConts(1);setValorCont(VALOR_CONTENEDOR);setMetodoPago("Nequi");setSelectedConts([]);const em=empleados.find(x=>x.num===e.target.value);if(em){readAusencias(em.nombre,periodo).then(setDiasAus);}}} style={inp}>
                 <option value="" style={{background:"#1a1a2e"}}>— Seleccionar empleado —</option>
-                {empleados.map(e=><option key={e.num} value={e.num} style={{background:"#1a1a2e"}}>{e.nombre} · {e.area}</option>)}
+                {/* Solo operarios: al personal administrativo no se le liquida nómina aquí */}
+                {empleados.filter(e=>!e.administrativo).map(e=><option key={e.num} value={e.num} style={{background:"#1a1a2e"}}>{e.nombre} · {e.area}</option>)}
               </CustomSelect>
             </div>
             <div style={{flex:1}}>
@@ -1551,12 +1557,12 @@ table{width:100%;border-collapse:collapse;font-size:11px}td{padding:8px 10px;bor
           </div>
           <div style={{display:"flex",gap:10,marginBottom:10,fontSize:10}}>
             {[["contenedor","🚢","#00C9A7"],["nomina","📋","#a5b4fc"]].map(([t,ic,c])=>{
-              const cnt=empleados.filter(e=>getTipo(e.num)===t).length;
+              const cnt=empleados.filter(e=>!e.administrativo&&getTipo(e.num)===t).length;
               return <span key={t} style={{color:c,fontWeight:600}}>{ic} {cnt} por {t==="contenedor"?"contenedor":"nómina"}</span>;
             })}
           </div>
           <div style={{maxHeight:440,overflowY:"auto"}}>
-            {empleados.filter(e=>!tabEmpBusq||(e.nombre+e.area).toLowerCase().includes(tabEmpBusq.toLowerCase())).map(e=>{
+            {empleados.filter(e=>!e.administrativo&&(!tabEmpBusq||(e.nombre+e.area).toLowerCase().includes(tabEmpBusq.toLowerCase()))).map(e=>{
               const t=getTipo(e.num);
               return (
                 <div key={e.num} style={{background:"rgba(255,255,255,0.05)",border:`1px solid ${t==="contenedor"?"rgba(0,201,167,0.12)":"rgba(99,102,241,0.12)"}`,borderRadius:10,padding:"8px 12px",marginBottom:5,display:"flex",alignItems:"center",gap:8}}>
