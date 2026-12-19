@@ -100,6 +100,11 @@ export function useHuellero() {
       clave: CLAVE, valor: { desde: desdeISO, por: usuarioActual(), en: new Date().toISOString() }, updated_at: new Date().toISOString(),
     }, { onConflict: "clave" });
     if (e) return { ok: false, msg: e.message };
+    // Si antes se activó con una fecha posterior, lo que quedó como "histórico"
+    // desde la nueva fecha se vuelve a procesar (nunca generó movimientos).
+    const { error: e3 } = await supabase.from("huellero_marcaciones").update({ proceso: "pendiente" })
+      .eq("proceso", "historico").gte("hora", desdeISO);
+    if (e3) return { ok: false, msg: e3.message };
     const { data: n, error: e2 } = await supabase.rpc("huellero_procesar");
     await cargar();
     if (e2) return { ok: false, msg: faltaMigracion(e2) ? MSG_MIGRACION : e2.message };
