@@ -15,6 +15,8 @@ const btnAccion = { background:"rgba(0,201,167,0.12)", border:"1px solid rgba(0,
 const btnWa = { background:"rgba(37,211,102,0.15)", border:"1px solid rgba(37,211,102,0.4)", borderRadius:8, color:"#4ade80", padding:"6px 10px", fontSize:11, fontWeight:700, cursor:"pointer", textDecoration:"none" };
 const inp = { background:"rgba(255,255,255,0.08)", border:"1px solid rgba(255,255,255,0.15)", borderRadius:8, padding:"7px 10px", color:"white", fontSize:12, fontFamily:"inherit", outline:"none" };
 
+// Horas a mostrar: con el proceso abierto suma lo que lleva desde su última entrada.
+const horasTxt = (ms, enCursoMs) => enCursoMs ? `lleva ${horasFmt(ms + enCursoMs)} (en curso)` : horasFmt(ms);
 const diaFmt = (d) => d.toLocaleDateString("es-CO", { weekday:"short", day:"2-digit", month:"short" });
 const sumarDias = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const idNuevo = (i) => Date.now() + i;
@@ -210,7 +212,7 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
       Nombre: nombreDe(f.num), Documento: f.num,
       Contenedores: f.contenedores,
       "Contenedores por horas": f.parciales,
-      "Detalle": f.procesos.map(p => `${p.numContenedor} (${horasFmt(p.ms)}, $${Math.round(p.pago)}${p.parcial ? ", por horas" : ""})`).join(", "),
+      "Detalle": f.procesos.map(p => `${p.numContenedor} (${horasTxt(p.ms, p.enCursoMs)}, $${Math.round(p.pago)}${p.parcial ? ", por horas" : ""})`).join(", "),
       "Horas trabajadas": Number((f.ms / 3600000).toFixed(2)),
       "Margen horas": `${f.horasMin}-${f.horasMax}`,
       "Horas extra": f.horasExtra,
@@ -486,7 +488,7 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
                         <div style={{ minWidth:0 }}>
                           <div style={{ fontSize:13, fontWeight:700, color:"white" }}>{nombreDe(f.num)} {f.obs.length > 0 && <span style={{ color:"#fbbf24", fontSize:11 }}>⚠️ {f.obs.length}</span>}</div>
                           <div style={{ fontSize:11, color:"rgba(255,255,255,0.55)" }}>
-                            {f.contenedores} contenedor(es){f.parciales > 0 && <span style={{ color:"#fbbf24" }}> + {f.parciales} por horas</span>} · {horasFmt(f.ms)}{f.contenedores > 0 && <> (margen {f.horasMin}–{f.horasMax} h)</>}
+                            {f.contenedores} contenedor(es){f.parciales > 0 && <span style={{ color:"#fbbf24" }}> + {f.parciales} por horas</span>} · {f.enCursoMs ? <span style={{ color:"#93c5fd" }}>{horasTxt(f.ms, f.enCursoMs)}</span> : horasFmt(f.ms)}{f.contenedores > 0 && <> (margen {f.horasMin}–{f.horasMax} h)</>}
                             {f.horasExtra > 0 && <span style={{ color:"#00C9A7", fontWeight:700 }}> · {f.horasExtra} h extra</span>}
                           </div>
                         </div>
@@ -497,10 +499,11 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
                       </div>
                       {abierto === f.num && (
                         <div style={{ marginTop:8, paddingTop:8, borderTop:"1px solid rgba(255,255,255,0.08)", fontSize:11, color:"rgba(255,255,255,0.75)", lineHeight:1.6 }}>
-                          {f.procesos.map(p => <div key={p.sesionId}>📦 {p.numContenedor} · {new Date(p.abiertaEn).toLocaleDateString("es-CO", { weekday:"short", day:"2-digit" })} · {horasFmt(p.ms)} · {fmtCOP(p.pago)}{p.parcial && <span style={{ color:"#fbbf24", fontWeight:700 }}> · por horas</span>}</div>)}
+                          {f.procesos.map(p => <div key={p.sesionId}>📦 {p.numContenedor} · {new Date(p.abiertaEn).toLocaleDateString("es-CO", { weekday:"short", day:"2-digit" })} · {horasTxt(p.ms, p.enCursoMs)} · {fmtCOP(p.pago)}{p.parcial && <span style={{ color:"#fbbf24", fontWeight:700 }}> · por horas</span>}</div>)}
                           <div style={{ marginTop:4 }}>Contenedores {fmtCOP(f.base)}{f.valorExtra > 0 && <> + extra {f.horasExtra} h × {fmtCOP(reglas.valorHoraExtra)} = {fmtCOP(f.valorExtra)}</>}{f.totalAjustes !== 0 && <> + ajustes {fmtCOP(f.totalAjustes)}</>}</div>
                           {f.ajustes.map((a, i) => <div key={i} style={{ color:"rgba(255,255,255,0.5)" }}>• {a.concepto}: {fmtCOP(a.monto)}</div>)}
                           {f.obs.map((o, i) => <div key={i} style={{ color:"#fbbf24" }}>⚠️ {o}</div>)}
+                          {f.enCursoMs > 0 && <div style={{ color:"#93c5fd" }}>⏱ El proceso sigue abierto: el pago es un estimado. Se define al cerrarlo (si sale antes que el grupo, pasa a pago por horas).</div>}
                           {f.procesos.length > 0 && (
                             <div style={{ display:"flex", gap:8, flexWrap:"wrap", marginTop:8 }}>
                               <button onClick={() => verComprobante(f)} style={btnAccion}>🧾 Comprobante</button>
