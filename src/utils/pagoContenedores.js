@@ -199,7 +199,7 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
     const etiqueta = `${s.numContenedor} (${diaHoraFmt(s.abiertaEn)})`;
     for (const h of liq.personas) {
       const p = persona(h.num);
-      p.procesos.push({ sesionId: s.id, numContenedor: s.numContenedor, abiertaEn: s.abiertaEn, valor: s.valorBase, ms: h.ms, parcial: h.parcial, pago: h.pago, valorHora: h.valorHora, activa: s.activa });
+      p.procesos.push({ sesionId: s.id, numContenedor: s.numContenedor, abiertaEn: s.abiertaEn, valor: s.valorBase, ms: h.ms, enCursoMs: h.enCursoMs || 0, parcial: h.parcial, pago: h.pago, valorHora: h.valorHora, activa: s.activa });
       h.obs.forEach(o => p.obs.push(`${etiqueta}: ${o}`));
       if (s.activa) p.obs.push(`${etiqueta}: el proceso sigue abierto — sus horas y pago pueden cambiar`);
       h.ajustes.forEach(a => p.ajustes.push({ concepto: `${a.concepto} — ${s.numContenedor}`, monto: a.monto }));
@@ -214,6 +214,8 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
     const parciales = p.procesos.filter(x => x.parcial);
     const contenedores = completos.length;
     const ms = p.procesos.reduce((s, x) => s + x.ms, 0);
+    // Con un proceso abierto: lo que lleva desde su última entrada (solo para mostrar; no se paga ni cuenta para extra).
+    const enCursoMs = p.procesos.reduce((s, x) => s + (x.enCursoMs || 0), 0);
     const msCompletos = completos.reduce((s, x) => s + x.ms, 0);
     const horasMin = contenedores * reglas.horasMin;
     const horasMax = contenedores * reglas.horasMax;
@@ -224,7 +226,7 @@ export function liquidarSemana({ sesiones, eventos, ajustes = [], reglas = REGLA
     const totalAjustes = p.ajustes.reduce((s, a) => s + a.monto, 0);
     return {
       num: p.num, procesos: p.procesos, contenedores, parciales: parciales.length,
-      ms, msCompletos, horasMin, horasMax, horasExtra,
+      ms, enCursoMs, msCompletos, horasMin, horasMax, horasExtra,
       base, valorExtra, ajustes: p.ajustes, totalAjustes,
       total: base + valorExtra + totalAjustes, obs: p.obs,
     };

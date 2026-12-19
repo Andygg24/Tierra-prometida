@@ -160,9 +160,9 @@ export async function buildInformeSemana({ lunes, dia = null, filas, sesiones, e
 
   const filasHtml = filas.map(f => `<tr>
     <td><strong>${esc(nombreDe(f.num))}</strong><div style="color:#888;font-size:10px">${esc(f.num)}</div></td>
-    <td style="font-size:10px">${f.procesos.map(p => `${esc(p.numContenedor)} · ${horasFmt(p.ms)} · ${fmtCOP(p.pago)}${p.parcial ? ' <b style="color:#b45309">POR HORAS</b>' : ""}`).join("<br>") || "—"}</td>
+    <td style="font-size:10px">${f.procesos.map(p => `${esc(p.numContenedor)} · ${horasFmt(p.ms + (p.enCursoMs || 0))}${p.enCursoMs ? " (en curso)" : ""} · ${fmtCOP(p.pago)}${p.parcial ? ' <b style="color:#b45309">POR HORAS</b>' : ""}`).join("<br>") || "—"}</td>
     <td class="c">${f.contenedores}${f.parciales ? `<div class="nota">+${f.parciales} por horas</div>` : ""}</td>
-    <td class="c" style="white-space:nowrap"><strong>${horasFmt(f.ms)}</strong>${f.contenedores ? `<div style="color:#888;font-size:10px">margen ${f.horasMin}–${f.horasMax} h</div>` : ""}</td>
+    <td class="c" style="white-space:nowrap"><strong>${horasFmt(f.ms + (f.enCursoMs || 0))}</strong>${f.enCursoMs ? '<div class="nota" style="color:#999">en curso</div>' : ""}${f.contenedores ? `<div style="color:#888;font-size:10px">margen ${f.horasMin}–${f.horasMax} h</div>` : ""}</td>
     <td class="r">${fmtCOP(f.base)}</td>
     <td class="r">${f.horasExtra ? `${f.horasExtra} h · ${fmtCOP(f.valorExtra)}` : "—"}</td>
     <td class="r">${f.totalAjustes ? fmtCOP(f.totalAjustes) : "—"}</td>
@@ -218,7 +218,7 @@ export async function buildInformeSemana({ lunes, dia = null, filas, sesiones, e
 const detalleProcesos = (fila) => fila.procesos.map(p => ({
   cont: p.numContenedor,
   dia: new Date(p.abiertaEn).toLocaleDateString("es-CO", { weekday: "short", day: "2-digit", month: "short" }),
-  horas: horasFmt(p.ms), pago: p.pago, parcial: p.parcial, valorHora: p.valorHora,
+  horas: horasFmt(p.ms + (p.enCursoMs || 0)) + (p.enCursoMs ? " (en curso)" : ""), pago: p.pago, parcial: p.parcial, valorHora: p.valorHora,
 }));
 
 export function textoWhatsAppPago({ lunes, dia = null, fila, persona, reglas = REGLAS_BASE }) {
