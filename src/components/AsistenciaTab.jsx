@@ -8,6 +8,7 @@ import { useAsistenciaQR } from "../hooks/useAsistenciaQR.js";
 import { useRostros } from "../hooks/useRostros.js";
 import BiometricoPanel, { PasoTitulo } from "./AsistenciaBiometrico.jsx";
 import HuelleroPanel from "./HuelleroPanel.jsx";
+import AvisoHuellero from "./AvisoHuellero.jsx";
 import LiquidacionSemanal from "./LiquidacionSemanal.jsx";
 import { liquidarContenedor, horasFmt, PREFIJO_SIN_NUMERO, esSinNumero } from "../utils/pagoContenedores.js";
 import { useReglasPago } from "../hooks/useReglasPago.js";
@@ -109,6 +110,9 @@ export default function AsistenciaTab() {
           <iframe ref={iframeRef} src={previewData.url} style={{ flex:1, border:"none", background:"white" }} title="Vista previa QR" />
         </div>
       )}
+
+      {/* Aviso en rojo si el huellero lleva más de 10 min sin sincronizar */}
+      <AvisoHuellero onVer={modo === "huellero" ? null : () => setModo("huellero")} />
 
       {/* Selector de modo */}
       <div style={{ display:"flex", gap:6, marginBottom:12, flexWrap:"wrap" }}>
