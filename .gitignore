@@ -34,3 +34,6 @@ __pycache__/
 
 # Datos personales/comerciales de referencia — repo es público, no debe subirse
 Moldes/
+
+# Log de prueba del huellero (trae nombres y marcaciones de personas)
+backend/huellero-prueba/

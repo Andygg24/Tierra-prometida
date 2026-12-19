@@ -24,6 +24,12 @@ const PORT = process.env.PORT || 3001;
 
 // ── Middleware ─────────────────────────────────────────────────────────
 app.use(cors({ origin: "*" }));
+
+// Huellero ZKTeco (protocolo push /iclock) — va antes de express.json porque
+// el aparato envía texto plano. Ver backend/huellero.js.
+const huellero = require("./huellero");
+app.use("/iclock", huellero.router);
+
 app.use(express.json());
 
 // ── Python interpreter ─────────────────────────────────────────────────
