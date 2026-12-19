@@ -52,8 +52,36 @@ const encabezado = (logo, sub, badge) => `<div class="header">
 // ── Informe individual de un contenedor ──────────────────────────────
 // sesion: { id, contenedorId, turno, valorBase, abiertaEn, cerradaEn, activa, asignados, fotos }
 // Para el informe de cierre se pasa la sesión ya con activa:false y cerradaEn = ahora.
-export async function buildInformeContenedor({ sesion, numContenedor, eventos, ajustes = [], correcciones = [], reglas = REGLAS_BASE, nombreDe, docDe = (n) => n }) {
+// ── Personal administrativo: solo asistencia, aparte (no se liquida) ──
+// Tiempo adentro = suma de cada tramo entrada→salida (si sigue adentro, hasta ahora).
+export function seccionAdministrativos({ eventos, administrativos = [], nombreDe, docDe = (n) => n, titulo = "👔 Personal administrativo — asistencia (no se liquida)" }) {
+  const esAdm = new Set(administrativos);
+  const porNum = new Map();
+  eventos.filter(e => esAdm.has(e.empNum)).forEach(e => { if (!porNum.has(e.empNum)) porNum.set(e.empNum, []); porNum.get(e.empNum).push(e); });
+  if (!porNum.size) return "";
+  const filas = [...porNum].sort((a, b) => String(nombreDe(a[0])).localeCompare(String(nombreDe(b[0])))).map(([num, evs]) => {
+    evs.sort((a, b) => new Date(a.hora) - new Date(b.hora));
+    let ms = 0, desde = null;
+    evs.forEach(e => { if (e.tipo === "entrada") desde = new Date(e.hora); else if (desde) { ms += new Date(e.hora) - desde; desde = null; } });
+    const adentro = evs[evs.length - 1].tipo === "entrada";
+    if (adentro && desde) ms += Date.now() - desde;
+    const mov = evs.map(e => `<span style="color:${e.tipo === "entrada" ? "#1D6F42" : "#e53935"}">${e.tipo === "entrada" ? "↳" : "↰"} ${new Date(e.hora).toLocaleString("es-CO", { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span>`).join(" · ");
+    return `<tr><td><strong>${esc(nombreDe(num))}</strong><div style="color:#888;font-size:10px">${esc(docDe(num))}</div></td>
+      <td class="c" style="font-weight:700;white-space:nowrap;color:${adentro ? "#1D6F42" : "#e53935"}">${adentro ? "🟢 Adentro" : "🔴 Salió"}</td>
+      <td style="font-size:10px">${mov}</td>
+      <td class="c" style="font-weight:700;white-space:nowrap">${horasFmt(ms)}${adentro ? '<div class="nota" style="color:#999">en curso</div>' : ""}</td></tr>`;
+  }).join("");
+  return `<div class="sec">${titulo}</div>
+  <table><thead><tr><th>Persona</th><th class="c">Estado</th><th>Movimientos (↳ entrada · ↰ salida)</th><th class="c">Tiempo adentro</th></tr></thead><tbody>${filas}</tbody></table>`;
+}
+
+// `administrativos`: nums del personal administrativo — no se liquidan; van aparte, solo con su asistencia.
+export async function buildInformeContenedor({ sesion: sesionIn, numContenedor, eventos: eventosIn, ajustes = [], correcciones = [], reglas = REGLAS_BASE, nombreDe, docDe = (n) => n, administrativos = [] }) {
   const logo = await cargarLogoBase64();
+  const esAdm = new Set(administrativos);
+  const sesion = { ...sesionIn, asignados: (sesionIn.asignados || []).filter(n => !esAdm.has(n)) };
+  const eventos = eventosIn.filter(e => !esAdm.has(e.empNum));
+  const admHtml = seccionAdministrativos({ eventos: eventosIn.filter(e => e.sesionId === sesion.id), administrativos, nombreDe, docDe });
   const cerrado = !sesion.activa;
   const liq = liquidarContenedor({ sesion, eventos, ajustes, reglas });
   const evsSesion = eventos.filter(e => e.sesionId === sesion.id);
@@ -121,6 +149,7 @@ export async function buildInformeContenedor({ sesion, numContenedor, eventos, a
     <tbody>${filas || `<tr><td colspan="8" class="c" style="color:#999;padding:16px">Nadie marcó en este proceso.</td></tr>`}</tbody>
     ${filas ? `<tfoot><tr><td colspan="4">Total del contenedor</td><td class="r">${fmtCOP(sumaPagos)}</td><td class="r">${fmtCOP(sumaAjustes)}</td><td class="r">${fmtCOP(liq.total)}</td><td></td></tr></tfoot>` : ""}
   </table>
+  ${admHtml}
 
   ${obsHtml ? `<div class="sec">⚠️ Observaciones para revisar</div><ul class="obs">${obsHtml}</ul>` : ""}
   ${corrHtml ? `<div class="sec">✏️ Correcciones hechas a mano</div><ul class="obs" style="background:#eff6ff;border-color:#3b82f6;color:#1e3a8a">${corrHtml}</ul>` : ""}
@@ -133,7 +162,8 @@ export async function buildInformeContenedor({ sesion, numContenedor, eventos, a
 // ── Informe grupal de la semana ──────────────────────────────────────
 // filas: resultado de liquidarSemana. sesiones con numContenedor.
 // `dia` (opcional): informe de UN día — mismas reglas, sin horas extra (esas se liquidan con la semana).
-export async function buildInformeSemana({ lunes, dia = null, filas, sesiones, eventos, ajustes, correcciones = [], reglas = REGLAS_BASE, semana = null, nombreDe }) {
+// `eventosAdm`: marcaciones del personal administrativo (van aparte, solo asistencia).
+export async function buildInformeSemana({ lunes, dia = null, filas, sesiones, eventos, ajustes, correcciones = [], reglas = REGLAS_BASE, semana = null, nombreDe, eventosAdm = [] }) {
   const logo = await cargarLogoBase64();
   const domingo = new Date(lunes); domingo.setDate(domingo.getDate() + 6);
   const P = dia ? "del día" : "de la semana";
@@ -205,6 +235,7 @@ export async function buildInformeSemana({ lunes, dia = null, filas, sesiones, e
     <tbody>${filasHtml || `<tr><td colspan="9" class="c" style="color:#999;padding:16px">Sin personas.</td></tr>`}</tbody>
   </table>
   <div class="total"><span>Total a pagar</span><span>${fmtCOP(total)}</span></div>
+  ${seccionAdministrativos({ eventos: eventosAdm, administrativos: [...new Set(eventosAdm.map(e => e.empNum))], nombreDe })}
 
   ${obsHtml ? `<div class="sec">3. ⚠️ Observaciones para revisar</div>${obsHtml}` : ""}
   ${correcciones.length ? `<div class="sec">4. ✏️ Correcciones hechas a mano</div><ul class="obs" style="background:#eff6ff;border-color:#3b82f6;color:#1e3a8a">${correcciones.map(x => `<li><strong>${esc(sesiones.find(s => s.id === x.sesionId)?.numContenedor || "")}</strong> — ${esc(textoCorreccion(x, nombreDe))}</li>`).join("")}</ul>` : ""}

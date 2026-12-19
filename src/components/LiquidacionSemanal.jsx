@@ -63,13 +63,15 @@ async function cargarSemana(lunes, desde = lunes, hasta = sumarDias(lunes, 7)) {
   const evs = (evsTodos || []).filter(e => !esAdm.has(e.emp_num));
   const admConMarcas = [...new Set((evsTodos || []).filter(e => esAdm.has(e.emp_num)).map(e => e.emp_num))];
   // Datos de todos (también temporales que quedaron inactivos al cerrar el proceso).
-  const nums = [...new Set([...(evs || []).map(e => e.emp_num), ...sesiones.flatMap(s => s.asignados)])];
+  const nums = [...new Set([...(evs || []).map(e => e.emp_num), ...sesiones.flatMap(s => s.asignados), ...admConMarcas])];
+  const aEvento = r => ({ id: r.id, sesionId: r.sesion_id, empNum: r.emp_num, tipo: r.tipo, hora: r.hora, via: r.via || "qr" });
   const { data: emps } = nums.length ? await supabase.from("empleados").select("num,nombre,area,tel,banco,cuenta").in("num", nums) : { data: [] };
   return {
     ...base,
     administrativos: admConMarcas, faltaColumnaAdm: !!eAdm,
     personas: Object.fromEntries((emps || []).map(e => [e.num, { nombre: e.nombre, area: e.area || "", tel: e.tel || "", banco: e.banco || "", cuenta: e.cuenta || "" }])),
-    eventos: (evs || []).map(r => ({ id: r.id, sesionId: r.sesion_id, empNum: r.emp_num, tipo: r.tipo, hora: r.hora, via: r.via || "qr" })),
+    eventos: (evs || []).map(aEvento),
+    eventosAdm: (evsTodos || []).filter(e => esAdm.has(e.emp_num)).map(aEvento),
     ajustes: (ajs || []).map(r => ({ contenedorId: r.contenedor_id, empNum: r.emp_num || null, concepto: r.concepto || "", monto: Number(r.monto || 0), createdAt: r.created_at })),
     correcciones: corr.correcciones,
   };
@@ -189,9 +191,9 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
   const esHoy = diaISO === fechaLocalISO(new Date());
   const extra = porDia ? { dia } : {};
 
-  const informe = () => buildInformeSemana({ lunes, ...extra, filas, sesiones: datos.sesiones, eventos: datos.eventos, ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, semana, nombreDe });
+  const informe = () => buildInformeSemana({ lunes, ...extra, filas, sesiones: datos.sesiones, eventos: datos.eventos, ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, semana, nombreDe, eventosAdm: datos.eventosAdm || [] });
   const informeContenedor = async (s) => verPrevia(
-    await buildInformeContenedor({ sesion: s, numContenedor: s.numContenedor, eventos: datos.eventos, ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, nombreDe }),
+    await buildInformeContenedor({ sesion: s, numContenedor: s.numContenedor, eventos: [...datos.eventos, ...(datos.eventosAdm || [])], ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, nombreDe, administrativos: datos.administrativos || [] }),
     `Informe_contenedor_${String(s.numContenedor).replace(/[^\w-]+/g, "_")}.html`,
   );
   const contenedores = datos ? datos.sesiones.map(s => ({ s, liq: liquidarContenedor({ sesion: s, eventos: datos.eventos, ajustes: datos.ajustes, reglas }) })) : [];
@@ -421,9 +423,10 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
             {[
               ["Contenedores", datos.sesiones.length],
               ["Personas", pagables.length],
+              ...(pagables.some(f => f.enCursoMs > 0) ? [["Van ganando (hasta ahora)", fmtCOP(pagables.reduce((s, f) => s + f.vaGanando, 0))]] : []),
               ...(porDia ? [] : [["Horas extra", fmtCOP(pagables.reduce((s, f) => s + f.valorExtra, 0))]]),
               ["Con observaciones", filas.filter(f => f.obs.length).length],
-              ["Total a pagar", fmtCOP(total)],
+              [pagables.some(f => f.enCursoMs > 0) ? "Total estimado al terminar" : "Total a pagar", fmtCOP(total)],
             ].map(([l, v]) => (
               <div key={l} style={{ flex:"1 1 110px", background:"rgba(132,94,247,0.1)", border:"1px solid rgba(132,94,247,0.25)", borderRadius:10, padding:"9px 10px", textAlign:"center" }}>
                 <div style={{ fontSize:9, color:"rgba(255,255,255,0.5)", textTransform:"uppercase", letterSpacing:0.5, fontWeight:700 }}>{l}</div>
@@ -493,7 +496,14 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
                           </div>
                         </div>
                         <div style={{ textAlign:"right" }}>
-                          <div style={{ fontSize:14, fontWeight:800, color:"#00C9A7" }}>{fmtCOP(f.total)}</div>
+                          {f.enCursoMs > 0 ? (
+                            <>
+                              <div style={{ fontSize:14, fontWeight:800, color:"#93c5fd" }} title="Horas que lleva × valor hora">Va ganando {fmtCOP(f.vaGanando)}</div>
+                              <div style={{ fontSize:10.5, color:"rgba(255,255,255,0.55)" }}>al terminar: {f.procesos.some(x => x.parcial && x.enCursoMs) ? "por horas, según lo que trabaje" : fmtCOP(f.total)}</div>
+                            </>
+                          ) : (
+                            <div style={{ fontSize:14, fontWeight:800, color:"#00C9A7" }}>{fmtCOP(f.total)}</div>
+                          )}
                           <div style={{ fontSize:10, color:"rgba(255,255,255,0.4)" }}>{abierto === f.num ? "▲ ocultar" : "▼ detalle"}</div>
                         </div>
                       </div>
