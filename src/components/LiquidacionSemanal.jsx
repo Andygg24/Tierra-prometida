@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { supabase } from "../supabase.js";
 import {
-  liquidarSemana, liquidarContenedor, lunesDe, horasFmt, fmtCOP, esSinNumero, fechaLocalISO, CAMPOS_REGLAS,
+  liquidarSemana, liquidarDia, liquidarContenedor, lunesDe, horasFmt, fmtCOP, esSinNumero, fechaLocalISO, CAMPOS_REGLAS,
 } from "../utils/pagoContenedores.js";
 import { buildInformeContenedor, buildInformeSemana, buildComprobantePersona, textoWhatsAppPago } from "../utils/informesAsistencia.js";
 import { estadoSemana, bloquearSemana, desbloquearSemana, cargarCorrecciones } from "../utils/asistenciaControl.js";
@@ -25,13 +25,13 @@ const telWhatsApp = (tel) => {
   return "";
 };
 
-// Carga los procesos abiertos en la semana (lunes a domingo), sus marcaciones,
-// ajustes, correcciones, el estado de cierre y los datos de cada persona.
-async function cargarSemana(lunes) {
-  const hasta = sumarDias(lunes, 7);
+// Carga los procesos abiertos entre `desde` y `hasta` (la semana, o un solo
+// día), sus marcaciones, ajustes, correcciones, el estado de cierre de la
+// semana y los datos de cada persona.
+async function cargarSemana(lunes, desde = lunes, hasta = sumarDias(lunes, 7)) {
   const [{ data: ses, error }, est] = await Promise.all([
     supabase.from("asistencia_sesiones").select("*")
-      .gte("abierta_en", lunes.toISOString()).lt("abierta_en", hasta.toISOString()).order("abierta_en"),
+      .gte("abierta_en", desde.toISOString()).lt("abierta_en", hasta.toISOString()).order("abierta_en"),
     estadoSemana(lunes),
   ]);
   if (error) return { ok:false, msg: error.message };
@@ -127,7 +127,11 @@ function ReglasPago({ lunes, reglasPago, showToast }) {
 }
 
 export default function LiquidacionSemanal({ procesos, empleados, agregarLiquidacion, verPrevia, showToast, reglasPago }) {
-  const [lunes, setLunes] = useState(() => lunesDe());
+  const [modoVista, setModoVista] = useState("semana"); // semana | dia
+  const [dia, setDia] = useState(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; });
+  const porDia = modoVista === "dia";
+  const [lunesSemana, setLunes] = useState(() => lunesDe());
+  const lunes = porDia ? lunesDe(dia) : lunesSemana;
   const [version, setVersion] = useState(0); // ↻ vuelve a cargar
   const [resultado, setResultado] = useState(null); // { clave, ok, msg?, ...datos }
   const [metodoPago, setMetodoPago] = useState("Nequi");
@@ -136,12 +140,14 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
   const [corrigiendo, setCorrigiendo] = useState(null); // sesión en corrección
   const [motivoDesbloqueo, setMotivoDesbloqueo] = useState(null); // null = sin pedir
 
-  const clave = `${lunes.getTime()}-${version}`;
+  const clave = `${modoVista}-${porDia ? dia.getTime() : lunes.getTime()}-${version}`;
   useEffect(() => {
     let vivo = true;
-    cargarSemana(lunes).then(r => { if (vivo) setResultado({ ...r, clave }); });
+    const desde = porDia ? dia : lunes, hasta = porDia ? sumarDias(dia, 1) : sumarDias(lunes, 7);
+    cargarSemana(lunes, desde, hasta).then(r => { if (vivo) setResultado({ ...r, clave }); });
     return () => { vivo = false; };
-  }, [lunes, clave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clave]);
   const cargando = resultado?.clave !== clave;
   const error = !cargando && !resultado.ok ? `No se pudo cargar la semana: ${resultado.msg}` : "";
   // El número de contenedor se pone aquí, para no recargar la semana cada vez que cambia la lista de contenedores.
@@ -157,7 +163,7 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
     const p = datos?.personas?.[num], e = empleados.find(x => x.num === num);
     return { nombre: nombreDe(num), tel: p?.tel || e?.tel || "", banco: p?.banco || e?.banco || "", cuenta: p?.cuenta || e?.cuenta || "", area: p?.area || e?.area || "" };
   };
-  const filas = datos ? liquidarSemana({ ...datos, reglas }).sort((a, b) => nombreDe(a.num).localeCompare(nombreDe(b.num))) : [];
+  const filas = datos ? (porDia ? liquidarDia : liquidarSemana)({ ...datos, reglas }).sort((a, b) => nombreDe(a.num).localeCompare(nombreDe(b.num))) : [];
   const pagables = filas.filter(f => f.procesos.length > 0);
   const total = pagables.reduce((s, f) => s + f.total, 0);
   const abiertos = datos?.sesiones.filter(s => s.activa) || [];
@@ -168,22 +174,25 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
   const domingo = sumarDias(lunes, 6);
   const lunesISO = fechaLocalISO(lunes);
   const esEstaSemana = lunesDe().getTime() === lunes.getTime();
+  const diaISO = fechaLocalISO(dia);
+  const esHoy = diaISO === fechaLocalISO(new Date());
+  const extra = porDia ? { dia } : {};
 
-  const informe = () => buildInformeSemana({ lunes, filas, sesiones: datos.sesiones, eventos: datos.eventos, ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, semana, nombreDe });
+  const informe = () => buildInformeSemana({ lunes, ...extra, filas, sesiones: datos.sesiones, eventos: datos.eventos, ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, semana, nombreDe });
   const informeContenedor = async (s) => verPrevia(
     await buildInformeContenedor({ sesion: s, numContenedor: s.numContenedor, eventos: datos.eventos, ajustes: datos.ajustes, correcciones: datos.correcciones, reglas, nombreDe }),
     `Informe_contenedor_${String(s.numContenedor).replace(/[^\w-]+/g, "_")}.html`,
   );
   const contenedores = datos ? datos.sesiones.map(s => ({ s, liq: liquidarContenedor({ sesion: s, eventos: datos.eventos, ajustes: datos.ajustes, reglas }) })) : [];
-  const nombreArchivo = (ext) => `Liquidacion_semana_${lunesISO}.${ext}`;
+  const nombreArchivo = (ext) => porDia ? `Liquidacion_dia_${diaISO}.${ext}` : `Liquidacion_semana_${lunesISO}.${ext}`;
 
   const verComprobante = async (f) => verPrevia(
-    await buildComprobantePersona({ lunes, fila: f, persona: personaDe(f.num), reglas }),
-    `Comprobante_${nombreDe(f.num).replace(/\s+/g, "_")}_${lunesISO}.html`,
+    await buildComprobantePersona({ lunes, ...extra, fila: f, persona: personaDe(f.num), reglas }),
+    `Comprobante_${nombreDe(f.num).replace(/\s+/g, "_")}_${porDia ? diaISO : lunesISO}.html`,
   );
   const enlaceWhatsApp = (f) => {
     const tel = telWhatsApp(personaDe(f.num).tel);
-    return tel ? `https://wa.me/${tel}?text=${encodeURIComponent(textoWhatsAppPago({ lunes, fila: f, persona: personaDe(f.num), reglas }))}` : "";
+    return tel ? `https://wa.me/${tel}?text=${encodeURIComponent(textoWhatsAppPago({ lunes, ...extra, fila: f, persona: personaDe(f.num), reglas }))}` : "";
   };
 
   const descargarExcel = async () => {
@@ -220,21 +229,39 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
   // Guarda en Nómina y cierra la semana. Si la semana ya se había guardado
   // (y luego se desbloqueó para corregir), solo guarda las DIFERENCIAS por
   // persona, para que lo pagado más lo nuevo siempre dé el total correcto.
+  // Lo ya guardado en Nómina para este periodo. La semana cuenta también lo
+  // pagado día por día (origen "dia:AAAA-MM-DD") para no pagar dos veces; los
+  // pagos semanales de antes no tienen origen y van con fecha del domingo.
+  const pagadoAntes = async () => {
+    const fechaDomingo = fechaLocalISO(domingo);
+    const q = supabase.from("liquidaciones").select("emp_num,neto,fecha,origen").eq("tipo", "contenedor");
+    const { data, error: err } = porDia ? await q.eq("origen", `dia:${diaISO}`) : await q.gte("fecha", lunesISO).lte("fecha", fechaDomingo);
+    if (err) return { ok: false, msg: /origen/.test(err.message) ? "Falta correr supabase-liquidaciones-origen-migration.sql en Supabase." : err.message };
+    const previo = {};
+    (data || []).filter(p => porDia || p.origen === `semana:${lunesISO}` || String(p.origen || "").startsWith("dia:") || (!p.origen && p.fecha === fechaDomingo))
+      .forEach(p => { previo[p.emp_num] = (previo[p.emp_num] || 0) + Number(p.neto || 0); });
+    return { ok: true, previo };
+  };
+
   const guardarYCerrar = async () => {
     if (abiertos.length) { showToast(`Primero cierra el proceso ${abiertos.map(s => s.numContenedor).join(", ")}`, false); return; }
     if (datos.sinTablaControl) { showToast("Falta correr supabase-asistencia-correcciones-semanas-migration.sql en Supabase", false); return; }
     const fechaDomingo = fechaLocalISO(domingo);
-    const { data: previas, error: errPrev } = await supabase.from("liquidaciones").select("emp_num,neto").eq("tipo", "contenedor").eq("fecha", fechaDomingo);
-    if (errPrev) { showToast(errPrev.message, false); return; }
-    const previo = {};
-    (previas || []).forEach(p => { previo[p.emp_num] = (previo[p.emp_num] || 0) + Number(p.neto || 0); });
+    const prev = await pagadoAntes();
+    if (!prev.ok) { showToast(prev.msg, false); return; }
+    const { previo } = prev;
     const porNum = new Map(pagables.map(f => [f.num, f]));
     const cambios = [...new Set([...porNum.keys(), ...Object.keys(previo)])]
       .map(num => ({ num, fila: porNum.get(num) || null, previo: previo[num] || 0, dif: Math.round((porNum.get(num)?.total || 0) - (previo[num] || 0)) }))
       .filter(c => c.dif !== 0);
     const nuevas = cambios.filter(c => !c.previo).length, ajustes = cambios.length - nuevas;
     const conObs = pagables.filter(f => f.obs.length).length;
-    if (!window.confirm(
+    if (porDia) {
+      if (!cambios.length) { showToast(`El ${diaFmt(dia)} ya está guardado en Nómina (${fmtCOP(total)})`); return; }
+      if (!window.confirm(`¿Guardar el pago del ${diaFmt(dia)} en Nómina?\n\n${nuevas ? `• ${nuevas} pago(s) nuevo(s)\n` : ""}${ajustes ? `• ${ajustes} ajuste(s) por diferencia con lo ya guardado\n` : ""}Total del día: ${fmtCOP(total)}`
+        + (conObs ? `\n\n⚠️ ${conObs} persona(s) tienen observaciones. Revísalas antes si hace falta.` : "")
+        + `\n\nLas horas extra no van aquí: se pagan al guardar la semana, que descuenta lo ya pagado por día.`)) return;
+    } else if (!window.confirm(
       (cambios.length
         ? `¿Guardar en Nómina y cerrar la semana?\n\n${nuevas ? `• ${nuevas} liquidación(es) nueva(s)\n` : ""}${ajustes ? `• ${ajustes} ajuste(s) por diferencia con lo ya guardado\n` : ""}Total de la semana: ${fmtCOP(total)}`
         : `En Nómina ya está todo guardado (${fmtCOP(total)}). ¿Cerrar la semana?`)
@@ -244,15 +271,17 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
     let i = 0, fallos = 0;
     for (const c of cambios) {
       const p = personaDe(c.num);
-      const html = c.fila ? await buildComprobantePersona({ lunes, fila: c.fila, persona: p, reglas }) : "";
+      const html = c.fila ? await buildComprobantePersona({ lunes, ...extra, fila: c.fila, persona: p, reglas }) : "";
       const ok = await agregarLiquidacion({
         id: idNuevo(i++), empNum: c.num, nombre: p.nombre, area: p.area,
         periodo: lunesISO.slice(0, 7), salBase: 0, devengado: c.dif, totalDeduc: 0, neto: c.dif,
-        ausencias: 0, fecha: fechaDomingo, tipo: "contenedor", contenedores: c.fila?.procesos.length || 0, metodoPago, html,
+        ausencias: 0, fecha: porDia ? diaISO : fechaDomingo, tipo: "contenedor", contenedores: c.fila?.procesos.length || 0, metodoPago, html,
+        origen: porDia ? `dia:${diaISO}` : `semana:${lunesISO}`,
       });
       if (!ok) fallos++;
     }
-    if (fallos) { setGenerando(false); showToast(`${cambios.length - fallos} guardadas, ${fallos} fallaron — la semana NO se cerró, vuelve a intentar`, false); cargar(); return; }
+    if (fallos) { setGenerando(false); showToast(`${cambios.length - fallos} guardadas, ${fallos} fallaron — ${porDia ? "vuelve a intentar (solo se guardan las que faltan)" : "la semana NO se cerró, vuelve a intentar"}`, false); cargar(); return; }
+    if (porDia) { setGenerando(false); showToast(`${cambios.length} pago(s) del ${diaFmt(dia)} guardados en Nómina ✓`); cargar(); return; }
     const r = await bloquearSemana(lunesISO, total);
     setGenerando(false);
     if (!r.ok) { showToast(`Se guardó en Nómina pero no se pudo cerrar la semana: ${r.msg}`, false); return; }
@@ -279,12 +308,34 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
       )}
 
       <div style={card}>
-        <div style={{ fontSize:14, fontWeight:800, color:"white", marginBottom:4 }}>💰 Liquidación semanal</div>
+        <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", marginBottom:4 }}>
+          <div style={{ fontSize:14, fontWeight:800, color:"white", flex:1 }}>💰 Liquidación {porDia ? "por día" : "semanal"}</div>
+          {[["semana", "Semana"], ["dia", "Día"]].map(([id, txt]) => (
+            <button key={id} onClick={() => { setModoVista(id); setAbierto(null); }} style={{
+              ...btnSecundario, padding:"6px 14px",
+              ...(modoVista === id ? { background:"rgba(132,94,247,0.25)", border:"1px solid rgba(132,94,247,0.7)", color:"white", fontWeight:800 } : {}),
+            }}>{txt}</button>
+          ))}
+        </div>
         <div style={{ fontSize:11, color:"rgba(255,255,255,0.5)", lineHeight:1.5, marginBottom:12 }}>
           Cada contenedor se paga al valor del proceso y tiene un margen de {reglas.horasMin}–{reglas.horasMax} h.
           Se suman las horas de la semana y cada hora completa por encima de {reglas.horasMax} h × contenedores se paga a {fmtCOP(reglas.valorHoraExtra)}.
           Quien se fue antes o llegó tarde cobra ese contenedor por horas (valor ÷ {reglas.horasMax}).
+          {porDia && <span style={{ color:"#c4b5fd" }}> Por día se paga cada contenedor del día; las horas extra se pagan al guardar la semana, que descuenta lo ya pagado por día.</span>}
         </div>
+        {porDia ? (
+          <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
+            <button onClick={() => setDia(sumarDias(dia, -1))} style={btnSecundario}>◀</button>
+            <div style={{ fontSize:13, fontWeight:800, color:"#c4b5fd", minWidth:180, textAlign:"center" }}>
+              {bloqueada ? "🔒 " : ""}{dia.toLocaleDateString("es-CO", { weekday:"long", day:"2-digit", month:"long" })}{esHoy && <span style={{ color:"rgba(255,255,255,0.45)", fontWeight:600 }}> · hoy</span>}
+            </div>
+            <button onClick={() => setDia(sumarDias(dia, 1))} disabled={esHoy} style={{ ...btnSecundario, opacity: esHoy ? 0.4 : 1 }}>▶</button>
+            <input type="date" value={diaISO} onChange={e => { if (e.target.value) { const [y, m, d] = e.target.value.split("-").map(Number); setDia(new Date(y, m - 1, d)); } }}
+              style={{ ...inp, colorScheme:"dark" }} title="Elegir el día" />
+            <span style={{ flex:1 }} />
+            <button onClick={cargar} style={btnSecundario}>↻</button>
+          </div>
+        ) : (
         <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
           <button onClick={() => setLunes(sumarDias(lunes, -7))} style={btnSecundario}>◀</button>
           <div style={{ fontSize:13, fontWeight:800, color:"#c4b5fd", minWidth:180, textAlign:"center" }}>
@@ -296,6 +347,7 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
           <span style={{ flex:1 }} />
           <button onClick={cargar} style={btnSecundario}>↻</button>
         </div>
+        )}
       </div>
 
       <ReglasPago lunes={lunes} reglasPago={reglasPago} showToast={showToast} />
@@ -347,7 +399,7 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
             {[
               ["Contenedores", datos.sesiones.length],
               ["Personas", pagables.length],
-              ["Horas extra", fmtCOP(pagables.reduce((s, f) => s + f.valorExtra, 0))],
+              ...(porDia ? [] : [["Horas extra", fmtCOP(pagables.reduce((s, f) => s + f.valorExtra, 0))]]),
               ["Con observaciones", filas.filter(f => f.obs.length).length],
               ["Total a pagar", fmtCOP(total)],
             ].map(([l, v]) => (
@@ -361,15 +413,15 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
           <div style={card}>
             <div style={{ fontSize:13, fontWeight:800, color:"white", marginBottom:4 }}>📊 Informes para gerencia</div>
             <div style={{ fontSize:11, color:"rgba(255,255,255,0.5)", marginBottom:10 }}>
-              El informe grupal reúne todos los contenedores y todas las personas de la semana. Cada contenedor tiene además su informe individual con su liquidación.
+              El informe grupal reúne todos los contenedores y todas las personas {porDia ? "del día" : "de la semana"}. Cada contenedor tiene además su informe individual con su liquidación.
             </div>
             <div style={{ display:"flex", gap:8, flexWrap:"wrap", marginBottom:12 }}>
-              <button onClick={async () => verPrevia(await informe(), nombreArchivo("html"))} style={{ ...btnPrimario(false, false), flex:"1 1 200px" }}>👥 Informe grupal de la semana</button>
+              <button onClick={async () => verPrevia(await informe(), nombreArchivo("html"))} style={{ ...btnPrimario(false, false), flex:"1 1 200px" }}>👥 Informe grupal {porDia ? "del día" : "de la semana"}</button>
               <button onClick={descargarExcel} style={btnAccion}>📊 Excel</button>
             </div>
             <div style={{ fontSize:11, fontWeight:700, color:"rgba(255,255,255,0.5)", textTransform:"uppercase", letterSpacing:0.5, marginBottom:6 }}>📦 Informe por contenedor</div>
             {contenedores.length === 0 ? (
-              <div style={{ fontSize:12, color:"rgba(255,255,255,0.45)", textAlign:"center", padding:10 }}>No hubo contenedores esta semana.</div>
+              <div style={{ fontSize:12, color:"rgba(255,255,255,0.45)", textAlign:"center", padding:10 }}>No hubo contenedores {porDia ? "este día" : "esta semana"}.</div>
             ) : (
               <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
                 {contenedores.map(({ s, liq }) => {
@@ -403,7 +455,7 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
           <div style={card}>
             <div style={{ fontSize:13, fontWeight:800, color:"white", marginBottom:8 }}>👥 Liquidación por persona</div>
             {filas.length === 0 ? (
-              <div style={{ fontSize:12, color:"rgba(255,255,255,0.45)", textAlign:"center", padding:14 }}>No hubo procesos esta semana.</div>
+              <div style={{ fontSize:12, color:"rgba(255,255,255,0.45)", textAlign:"center", padding:14 }}>No hubo procesos {porDia ? "este día" : "esta semana"}. Para que el trabajo del huellero se pague, el proceso (contenedor) se abre en el Biométrico.</div>
             ) : (
               <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
                 {filas.map(f => {
@@ -450,14 +502,16 @@ export default function LiquidacionSemanal({ procesos, empleados, agregarLiquida
             <div style={{ fontSize:11, color:"rgba(255,255,255,0.5)", marginBottom:8 }}>
               {bloqueada
                 ? "La semana está cerrada. Para cambiar algo, desbloquéala arriba; al volver a guardar solo se agregan las diferencias en Nómina."
-                : "Cuando la semana esté revisada, guarda el pago de cada persona en Nómina. La semana queda cerrada para que nadie cambie las marcaciones después."}
+                : porDia
+                  ? "Guarda el pago del día de cada persona en Nómina. Si después se corrige algo, al volver a guardar el día solo se agrega la diferencia. Al final de la semana, guarda la semana para pagar las horas extra y cerrarla."
+                  : "Cuando la semana esté revisada, guarda el pago de cada persona en Nómina (descuenta lo ya pagado por día). La semana queda cerrada para que nadie cambie las marcaciones después."}
             </div>
             <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
               <CustomSelect value={metodoPago} onChange={e => setMetodoPago(e.target.value)} style={{ ...inp, flex:"0 1 150px" }}>
                 {["Nequi","Bancolombia","Efectivo"].map(m => <option key={m} style={{ background:"#1a1a2e" }}>{m}</option>)}
               </CustomSelect>
               <button onClick={guardarYCerrar} disabled={generando || bloqueada} style={{ ...btnPrimario(false, generando), flex:"1 1 220px", opacity: bloqueada ? 0.5 : 1 }}>
-                {generando ? "Guardando…" : bloqueada ? "🔒 Semana cerrada" : "💾 Guardar en Nómina y cerrar la semana"}
+                {generando ? "Guardando…" : bloqueada ? "🔒 Semana cerrada" : porDia ? "💾 Guardar el día en Nómina" : "💾 Guardar en Nómina y cerrar la semana"}
               </button>
             </div>
           </div>

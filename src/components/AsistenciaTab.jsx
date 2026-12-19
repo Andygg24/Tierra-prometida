@@ -84,7 +84,7 @@ export default function AsistenciaTab() {
 
   const MODOS = [
     { id: "proceso", icon: "🧬", label: "Proceso (biométrico)" },
-    { id: "semana",  icon: "💰", label: "Liquidación semanal" },
+    { id: "semana",  icon: "💰", label: "Liquidación" },
     { id: "huellero", icon: "🖐", label: "Huellero" },
   ];
 

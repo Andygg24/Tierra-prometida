@@ -132,9 +132,11 @@ export async function buildInformeContenedor({ sesion, numContenedor, eventos, a
 
 // ── Informe grupal de la semana ──────────────────────────────────────
 // filas: resultado de liquidarSemana. sesiones con numContenedor.
-export async function buildInformeSemana({ lunes, filas, sesiones, eventos, ajustes, correcciones = [], reglas = REGLAS_BASE, semana = null, nombreDe }) {
+// `dia` (opcional): informe de UN día — mismas reglas, sin horas extra (esas se liquidan con la semana).
+export async function buildInformeSemana({ lunes, dia = null, filas, sesiones, eventos, ajustes, correcciones = [], reglas = REGLAS_BASE, semana = null, nombreDe }) {
   const logo = await cargarLogoBase64();
   const domingo = new Date(lunes); domingo.setDate(domingo.getDate() + 6);
+  const P = dia ? "del día" : "de la semana";
   const pagables = filas.filter(f => f.procesos.length > 0);
   const total = pagables.reduce((s, f) => s + f.total, 0);
   const totalExtra = pagables.reduce((s, f) => s + f.valorExtra, 0);
@@ -172,8 +174,8 @@ export async function buildInformeSemana({ lunes, filas, sesiones, eventos, ajus
   const abiertos = sesiones.filter(s => s.activa);
 
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
-<title>Liquidación semanal ${diaCorto(lunes)}</title><style>${ESTILOS}</style></head><body>
-  ${encabezado(logo, `Informe grupal y liquidación semanal — ${diaCorto(lunes)} a ${diaCorto(domingo)} ${domingo.getFullYear()}`,
+<title>Liquidación ${dia ? "del día" : "semanal"} ${diaCorto(dia || lunes)}</title><style>${ESTILOS}</style></head><body>
+  ${encabezado(logo, dia ? `Informe grupal y liquidación del día — ${diaCorto(dia)} ${new Date(dia).getFullYear()}` : `Informe grupal y liquidación semanal — ${diaCorto(lunes)} a ${diaCorto(domingo)} ${domingo.getFullYear()}`,
     abiertos.length ? `⏱ ${abiertos.length} PROCESO(S) SIGUEN ABIERTOS — CIFRAS PRELIMINARES`
       : semana?.bloqueada ? `🔒 SEMANA CERRADA por ${esc(semana.bloqueadaPor || "—")} el ${new Date(semana.bloqueadaEn).toLocaleString("es-CO")}` : "SEMANA SIN CERRAR — CIFRAS PRELIMINARES")}
 
@@ -182,24 +184,24 @@ export async function buildInformeSemana({ lunes, filas, sesiones, eventos, ajus
     <div class="stat"><div class="stl">Personas</div><div class="stv">${pagables.length}</div></div>
     <div class="stat"><div class="stl">Pago contenedores</div><div class="stv">${fmtCOP(totalConts)}</div></div>
     <div class="stat"><div class="stl">Horas extra</div><div class="stv">${fmtCOP(totalExtra)}</div></div>
-    <div class="stat"><div class="stl">Total semana</div><div class="stv">${fmtCOP(total)}</div></div>
+    <div class="stat"><div class="stl">Total ${dia ? "día" : "semana"}</div><div class="stv">${fmtCOP(total)}</div></div>
   </div>
   <div class="regla">Cada contenedor se paga al valor del proceso y tiene un margen de ${reglas.horasMin} a ${reglas.horasMax} horas (2 contenedores ${reglas.horasMin * 2}–${reglas.horasMax * 2} h, 3 contenedores ${reglas.horasMin * 3}–${reglas.horasMax * 3} h…). Se suman las horas de la semana de cada persona; cada hora completa por encima del máximo se paga a ${fmtCOP(reglas.valorHoraExtra)}. Quien trabajó menos que el grupo en un contenedor (más de ${reglas.toleranciaMin} min de diferencia) cobra ese contenedor por horas (valor ÷ ${reglas.horasMax}) y ese contenedor no cuenta para horas extra. Una entrada sin salida se paga completa y queda en observaciones.</div>
 
   <div class="sec">1. Resumen por contenedor</div>
   <table>
     <thead><tr><th>Contenedor</th><th>Inicio</th><th>Turno</th><th class="c">Duración</th><th class="c">Personas</th><th class="c">Completo</th><th class="c">Por horas</th><th class="r">Valor/persona</th><th class="r">Total</th><th class="c">✏️ Correc.</th></tr></thead>
-    <tbody>${contHtml || `<tr><td colspan="10" class="c" style="color:#999;padding:16px">No hubo procesos esta semana.</td></tr>`}</tbody>
+    <tbody>${contHtml || `<tr><td colspan="10" class="c" style="color:#999;padding:16px">No hubo procesos ${dia ? "este día" : "esta semana"}.</td></tr>`}</tbody>
     ${contHtml ? `<tfoot>
       <tr><td colspan="8">Total contenedores</td><td class="r">${fmtCOP(totalConts)}</td><td></td></tr>
-      <tr><td colspan="8">+ Horas extra de la semana</td><td class="r">${fmtCOP(totalExtra)}</td><td></td></tr>
-      <tr><td colspan="8">Total a pagar en la semana</td><td class="r">${fmtCOP(total)}</td><td></td></tr>
+      ${dia ? "" : `<tr><td colspan="8">+ Horas extra de la semana</td><td class="r">${fmtCOP(totalExtra)}</td><td></td></tr>`}
+      <tr><td colspan="8">Total a pagar ${P}</td><td class="r">${fmtCOP(total)}</td><td></td></tr>
     </tfoot>` : ""}
   </table>
 
   <div class="sec">2. Liquidación por persona</div>
   <table>
-    <thead><tr><th>Persona</th><th>Contenedores, horas y pago</th><th class="c">Cont.</th><th class="c">Horas semana</th><th class="r">Contenedores</th><th class="r">Horas extra</th><th class="r">Ajustes</th><th class="r">Total</th><th class="c">Obs.</th></tr></thead>
+    <thead><tr><th>Persona</th><th>Contenedores, horas y pago</th><th class="c">Cont.</th><th class="c">Horas ${dia ? "día" : "semana"}</th><th class="r">Contenedores</th><th class="r">Horas extra</th><th class="r">Ajustes</th><th class="r">Total</th><th class="c">Obs.</th></tr></thead>
     <tbody>${filasHtml || `<tr><td colspan="9" class="c" style="color:#999;padding:16px">Sin personas.</td></tr>`}</tbody>
   </table>
   <div class="total"><span>Total a pagar</span><span>${fmtCOP(total)}</span></div>
@@ -219,18 +221,19 @@ const detalleProcesos = (fila) => fila.procesos.map(p => ({
   horas: horasFmt(p.ms), pago: p.pago, parcial: p.parcial, valorHora: p.valorHora,
 }));
 
-export function textoWhatsAppPago({ lunes, fila, persona, reglas = REGLAS_BASE }) {
+export function textoWhatsAppPago({ lunes, dia = null, fila, persona, reglas = REGLAS_BASE }) {
   const domingo = new Date(lunes); domingo.setDate(domingo.getDate() + 6);
   const lineas = [
     `Hola ${persona.nombre.split(" ")[0]} 👋`,
-    `*Tierra Prometida — tu pago de la semana*`,
-    `${diaCorto(lunes)} al ${diaCorto(domingo)}`,
+    dia ? `*Tierra Prometida — tu pago del día*` : `*Tierra Prometida — tu pago de la semana*`,
+    dia ? diaCorto(dia) : `${diaCorto(lunes)} al ${diaCorto(domingo)}`,
     ``,
     `📦 *Contenedores*`,
     ...detalleProcesos(fila).map(d => `• ${d.cont} (${d.dia}): ${d.horas} — ${fmtCOP(d.pago)}${d.parcial ? ` (por horas a ${fmtCOP(d.valorHora)}/h)` : ""}`),
     ``,
-    `⏱ Horas de la semana: ${horasFmt(fila.ms)}${fila.contenedores ? ` (margen ${fila.horasMin}–${fila.horasMax} h)` : ""}`,
+    `⏱ Horas ${dia ? "del día" : "de la semana"}: ${horasFmt(fila.ms)}${fila.contenedores ? ` (margen ${fila.horasMin}–${fila.horasMax} h)` : ""}`,
   ];
+  if (dia) lineas.push(`(Las horas extra, si las hay, se pagan al cerrar la semana.)`);
   if (fila.horasExtra) lineas.push(`➕ Horas extra: ${fila.horasExtra} h × ${fmtCOP(reglas.valorHoraExtra)} = ${fmtCOP(fila.valorExtra)}`);
   fila.ajustes.forEach(a => lineas.push(`💵 ${a.concepto}: ${fmtCOP(a.monto)}`));
   lineas.push(``, `✅ *Total: ${fmtCOP(fila.total)}*`);
@@ -239,7 +242,7 @@ export function textoWhatsAppPago({ lunes, fila, persona, reglas = REGLAS_BASE }
   return lineas.join("\n");
 }
 
-export async function buildComprobantePersona({ lunes, fila, persona, reglas = REGLAS_BASE }) {
+export async function buildComprobantePersona({ lunes, dia = null, fila, persona, reglas = REGLAS_BASE }) {
   const logo = await cargarLogoBase64();
   const domingo = new Date(lunes); domingo.setDate(domingo.getDate() + 6);
   const filas = detalleProcesos(fila).map(d => `<tr>
@@ -250,7 +253,7 @@ export async function buildComprobantePersona({ lunes, fila, persona, reglas = R
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
 <title>Comprobante ${esc(persona.nombre)}</title><style>${ESTILOS}
   body{max-width:720px;margin:0 auto}</style></head><body>
-  ${encabezado(logo, `Comprobante de pago — semana del ${diaCorto(lunes)} al ${diaCorto(domingo)} ${domingo.getFullYear()}`)}
+  ${encabezado(logo, dia ? `Comprobante de pago — día ${diaCorto(dia)} ${new Date(dia).getFullYear()}` : `Comprobante de pago — semana del ${diaCorto(lunes)} al ${diaCorto(domingo)} ${domingo.getFullYear()}`)}
   <div class="stats">
     <div class="stat"><div class="stl">Trabajador</div><div class="stv">${esc(persona.nombre)}</div><div style="font-size:10px;color:#666">${esc(fila.num)}</div></div>
     <div class="stat"><div class="stl">Pago por</div><div class="stv">${esc(persona.banco || "—")}</div><div style="font-size:10px;color:#666">${esc(persona.cuenta || "")}</div></div>
@@ -261,7 +264,7 @@ export async function buildComprobantePersona({ lunes, fila, persona, reglas = R
     <thead><tr><th>Contenedor</th><th>Día</th><th class="c">Horas</th><th>Forma de pago</th><th class="r">Valor</th></tr></thead>
     <tbody>${filas}</tbody>
     <tfoot>
-      <tr><td colspan="4">Horas de la semana: ${horasFmt(fila.ms)}${fila.contenedores ? ` · margen ${fila.horasMin}–${fila.horasMax} h para ${fila.contenedores} contenedor(es) completo(s)` : ""}</td><td class="r">${fmtCOP(fila.base)}</td></tr>
+      <tr><td colspan="4">Horas ${dia ? "del día" : "de la semana"}: ${horasFmt(fila.ms)}${fila.contenedores ? ` · margen ${fila.horasMin}–${fila.horasMax} h para ${fila.contenedores} contenedor(es) completo(s)` : ""}</td><td class="r">${fmtCOP(fila.base)}</td></tr>
       ${fila.horasExtra ? `<tr><td colspan="4">Horas extra: ${fila.horasExtra} h × ${fmtCOP(reglas.valorHoraExtra)}</td><td class="r">${fmtCOP(fila.valorExtra)}</td></tr>` : ""}
       ${ajustes}
       <tr><td colspan="4">TOTAL A PAGAR</td><td class="r">${fmtCOP(fila.total)}</td></tr>
