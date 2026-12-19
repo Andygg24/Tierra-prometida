@@ -57,7 +57,7 @@ export default function HuelleroPanel({ showToast }) {
         {h.dispositivos.length === 0 && (
           <div style={{ fontSize:12, color:"rgba(255,255,255,0.6)", lineHeight:1.5 }}>
             Todavía no ha llegado información del huellero. Falta poner a correr el sincronizador
-            (<code>npm run huellero:sync</code> en la carpeta backend, en un PC de la oficina).
+            (lo instala <code>INSTALAR.bat</code> de la carpeta "Instalacion Jarvis" en el PC de BioTime).
           </div>
         )}
         {h.dispositivos.map(d => {
@@ -68,8 +68,8 @@ export default function HuelleroPanel({ showToast }) {
               <span><b>{d.modelo || "ZKTeco"}</b> · SN {d.sn}</span>
               <span>IP {d.ip || "—"}</span>
               <span>Última marcación en el aparato: {fechaHora(d.ultima_conexion)}</span>
-              <span style={{ color: atrasado ? "#fbbf24" : "#00C9A7", fontWeight:700 }}>
-                {atrasado ? "⚠ " : "● "}Sincronizado {min === null ? "nunca" : min < 1 ? "hace menos de 1 min" : `hace ${min} min`}
+              <span style={{ color: atrasado ? "#f87171" : "#00C9A7", fontWeight:700 }}>
+                {atrasado ? "🔴 " : "● "}Sincronizado {min === null ? "nunca" : min < 1 ? "hace menos de 1 min" : `hace ${min} min`}
               </span>
               {d.info?.usuarios !== undefined && <span style={{ color:"rgba(255,255,255,0.5)" }}>{d.info.usuarios} personas · {d.info.huellas} huellas · {d.info.rostros} rostros</span>}
             </div>
