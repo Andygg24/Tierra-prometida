@@ -149,9 +149,22 @@ export function usePersonal() {
     return !error;
   }, []);
 
+  // Devuelve { ok, msg }. Si cambió la cédula (num), primero la cambia en la
+  // base de datos junto con todo lo que apunta a ella (marcaciones, rostros,
+  // pagos, huellero…) — ver supabase-empleados-cambiar-num-migration.sql.
   const editarEmpleado = useCallback(async (num, campos) => {
+    const numAnterior = num;
+    const numNuevo = String(campos.num ?? num).trim();
+    if (numNuevo && numNuevo !== num) {
+      const { error: errNum } = await supabase.rpc("empleado_cambiar_num", { viejo: num, nuevo: numNuevo });
+      if (errNum) {
+        const falta = /empleado_cambiar_num|schema cache|does not exist/i.test(errNum.message);
+        return { ok: false, msg: falta ? "Falta correr supabase-empleados-cambiar-num-migration.sql en Supabase." : errNum.message };
+      }
+      num = numNuevo;
+    }
     // Optimistic update
-    setEmpleados(prev => prev.map(e => e.num === num ? { ...e, ...campos } : e));
+    setEmpleados(prev => prev.map(e => e.num === numAnterior ? { ...e, ...campos, num } : e));
     const { error } = await supabase.from("empleados").update({
       nombre: campos.nombre, doc: campos.doc, tel: campos.tel, area: campos.area,
       banco: campos.banco, cuenta: campos.cuenta, direccion: campos.direccion,
@@ -162,7 +175,7 @@ export function usePersonal() {
       supabase.from("empleados").select("*").eq("activo", true).order("no")
         .then(({ data }) => data && setEmpleados(data.map(rowToEmp)));
     }
-    return !error;
+    return error ? { ok: false, msg: error.message } : { ok: true };
   }, []);
 
   const eliminarEmpleado = useCallback(async (num) => {

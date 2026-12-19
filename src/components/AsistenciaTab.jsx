@@ -7,6 +7,7 @@ import { useLiquidaciones } from "../hooks/useLiquidaciones.js";
 import { useAsistenciaQR } from "../hooks/useAsistenciaQR.js";
 import { useRostros } from "../hooks/useRostros.js";
 import BiometricoPanel, { PasoTitulo } from "./AsistenciaBiometrico.jsx";
+import HuelleroPanel from "./HuelleroPanel.jsx";
 import LiquidacionSemanal from "./LiquidacionSemanal.jsx";
 import { liquidarContenedor, horasFmt, PREFIJO_SIN_NUMERO, esSinNumero } from "../utils/pagoContenedores.js";
 import { useReglasPago } from "../hooks/useReglasPago.js";
@@ -70,7 +71,7 @@ export default function AsistenciaTab() {
     ...nombresExtra.filter(x => !empleados.some(e => e.num === x.num)).map(x => ({ num: x.num, nombre: x.nombre, fueraDeLista: true })),
   ], [empleados, nombresExtra]);
 
-  const [modo, setModo]   = useState("proceso"); // proceso (biométrico) | semana (liquidación semanal)
+  const [modo, setModo]   = useState("proceso"); // proceso (biométrico) | semana (liquidación semanal) | huellero
   const [toast, setToast] = useState(null);
   const showToast = (msg, ok = true) => { setToast({ msg, ok }); setTimeout(() => setToast(null), 3500); };
 
@@ -84,6 +85,7 @@ export default function AsistenciaTab() {
   const MODOS = [
     { id: "proceso", icon: "🧬", label: "Proceso (biométrico)" },
     { id: "semana",  icon: "💰", label: "Liquidación semanal" },
+    { id: "huellero", icon: "🖐", label: "Huellero" },
   ];
 
   return (
@@ -128,6 +130,8 @@ export default function AsistenciaTab() {
           verPrevia={verPrevia} showToast={showToast}
         />
       )}
+
+      {modo === "huellero" && <HuelleroPanel showToast={showToast} />}
 
       {modo === "proceso" && (
         <BiometricoPanel

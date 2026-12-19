@@ -258,8 +258,9 @@ function PersonalDemo() {
   const docTypes  = ["Todos","CC Nacional","CC Venezuela","PPT"];
   const inp = { background:"rgba(255,255,255,0.08)", border:"1px solid rgba(255,255,255,0.13)", borderRadius:8, padding:"7px 10px", color:"white", fontSize:11, fontFamily:"inherit", width:"100%", boxSizing:"border-box" };
 
-  const guardarEdicion = () => {
-    editarEmpleado(editando, editForm);
+  const guardarEdicion = async () => {
+    const r = await editarEmpleado(editando, editForm);
+    if (!r.ok) { alert(`No se guardó: ${r.msg}`); return; }
     setEditando(null);
   };
   const guardar = () => {
@@ -304,6 +305,8 @@ function PersonalDemo() {
               <div style={{ display:"flex", gap:6 }}>
                 <CustomSelect value={editForm.doc||"CC Nacional"} onChange={e=>setEditForm(f=>({...f,doc:e.target.value}))} style={{...inp,flex:1}}>
                   <option style={{background:"#1a1a2e"}}>CC Nacional</option><option style={{background:"#1a1a2e"}}>CC Venezuela</option><option style={{background:"#1a1a2e"}}>PPT</option>
+                  {/* Personas creadas desde el huellero, sin cédula todavía */}
+                  {editForm.doc==="Pendiente" && <option style={{background:"#1a1a2e"}}>Pendiente</option>}
                 </CustomSelect>
                 <input placeholder="Cédula" value={editForm.num||""} onChange={e=>setEditForm(f=>({...f,num:e.target.value}))} style={{...inp,flex:1}} />
               </div>

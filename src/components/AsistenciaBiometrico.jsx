@@ -22,6 +22,8 @@ export function PasoTitulo({ n, titulo, sub, hecho = false }) {
   );
 }
 
+// Cómo se marcó cada movimiento (para la lista y los informes).
+const viaTexto = (via) => ({ rostro: "Rostro", huellero: "Huellero", correccion: "Corrección" }[via] || "QR");
 const horaFmt = (iso) => new Date(iso).toLocaleTimeString("es-CO", { hour:"2-digit", minute:"2-digit" });
 const fechaHoraFmt = (iso) => new Date(iso).toLocaleString("es-CO", { day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit" });
 const duracionFmt = (ms) => { const min = Math.round(ms / 60000); return `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m`; };
@@ -94,7 +96,7 @@ async function buildInformeBiometrico({ inicio, fin, eventos, nombreDe, docDe, c
       <td><strong>${nombreDe(e.empNum)}</strong></td>
       <td style="color:${e.tipo === "entrada" ? "#1D6F42" : "#e53935"};font-weight:700">${e.tipo === "entrada" ? "↳ Entrada" : "↰ Salida"}</td>
       <td>${contenedorDe(e.sesionId)}</td>
-      <td style="color:#666">${e.via === "rostro" ? "Rostro" : "QR"}</td>
+      <td style="color:#666">${viaTexto(e.via)}</td>
     </tr>`).join("");
 
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
@@ -247,7 +249,7 @@ También se quita el "Presente" que el biométrico marcó ese día. Esto no se p
       Documento: e.empNum,
       Movimiento: e.tipo === "entrada" ? "Entrada" : "Salida",
       Contenedor: contenedorDe(e.sesionId),
-      Vía: e.via === "rostro" ? "Rostro" : "QR",
+      Vía: viaTexto(e.via),
     }));
     const ws = XLSX.utils.json_to_sheet(filas.length ? filas : [{ Fecha: "", Hora: "", Nombre: "Sin movimientos", Documento: "", Movimiento: "", Contenedor: "", Vía: "" }]);
     ws["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 30 }, { wch: 14 }, { wch: 11 }, { wch: 20 }, { wch: 8 }];
@@ -407,7 +409,7 @@ También se quita el "Presente" que el biométrico marcó ese día. Esto no se p
                 </span>
                 <span style={{ display:"flex", gap:8, alignItems:"center", whiteSpace:"nowrap" }}>
                   {e.sesionId && <span style={{ fontSize:10.5, color:"rgba(255,255,255,0.45)" }}>{contenedorDe(e.sesionId)}</span>}
-                  <span style={{ fontSize:10.5, color:"rgba(255,255,255,0.35)" }}>{e.via === "rostro" ? "🙂" : "🔳"}</span>
+                  <span style={{ fontSize:10.5, color:"rgba(255,255,255,0.35)" }}>{e.via === "rostro" ? "🙂" : e.via === "huellero" ? "🖐" : "🔳"}</span>
                   <span style={{ fontWeight:700, color: e.tipo === "entrada" ? "#00C9A7" : "#FF6B6B" }}>{e.tipo === "entrada" ? "↳ Entrada" : "↰ Salida"}</span>
                 </span>
               </div>
